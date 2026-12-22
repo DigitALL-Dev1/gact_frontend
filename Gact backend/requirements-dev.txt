@@ -1,0 +1,4 @@
+-r requirements.txt
+# In-memory MongoDB for development and tests (MONGODB_URL=mongomock://)
+mongomock-motor==0.0.35
+pytest==9.2.0

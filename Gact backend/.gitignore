@@ -1,0 +1,9 @@
+
+
+# Local credentials
+/.env
+
+# Generated Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
