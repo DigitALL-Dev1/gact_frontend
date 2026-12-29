@@ -31,7 +31,7 @@ from pymongo.errors import PyMongoError
 from starlette.concurrency import run_in_threadpool
 
 from api.access import DEFAULT_ROLE, modules_for
-from api.gact_db import accounts, mfa_challenges
+from api.gact_db import DB_DEADLINE_SECONDS, accounts, mfa_challenges
 
 load_dotenv(override=False)
 logger = logging.getLogger(__name__)
@@ -45,7 +45,6 @@ MFA_CODE_MINUTES = 5
 MFA_MAX_ATTEMPTS = 5
 MAX_FAILED_SIGN_INS = 5
 LOCK_MINUTES = 15
-DB_DEADLINE_SECONDS = 15
 
 APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
 # "email" sends the code by SMTP. "console" writes it to the server log and returns it

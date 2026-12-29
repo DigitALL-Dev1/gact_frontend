@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { LeaveGuard } from './components/LeaveGuard'
 import { Shell } from './components/Shell'
 import { useStore } from './state/store'
 const Portfolio = lazy(() => import('./pages/Portfolio'))
@@ -30,6 +31,7 @@ const Troubleshooter = lazy(() => import('./pages/v3/Troubleshooter'))
 const Integrations = lazy(() => import('./pages/v3/Integrations'))
 const PacketDetail = lazy(() => import('./pages/v3/PacketDetail'))
 const BrdFlow = lazy(() => import('./pages/v3/BrdFlow'))
+const PrdFlow = lazy(() => import('./pages/v3/PrdFlow'))
 const ExternalLogs = lazy(() => import('./pages/v3/ExternalLogs'))
 const DevWorkspace = lazy(() => import('./pages/v3/DevWorkspace'))
 const PullRequest = lazy(() => import('./pages/v3/PullRequest'))
@@ -86,9 +88,13 @@ function NotFound() {
   )
 }
 
-const loading = <div className="empty" aria-busy="true">Loading</div>
+const loading = <div className="empty late" aria-busy="true">Loading</div>
 
 export default function App() {
+  return <><Pages /><LeaveGuard /></>
+}
+
+function Pages() {
   const { signedIn, track } = useStore()
   const { pathname, search } = useLocation()
   const here = encodeURIComponent(pathname + search)
@@ -145,6 +151,7 @@ function ShellRoutes() {
         <Route path="/dev/integrations" element={<Integrations />} />
         <Route path="/build/packet" element={<PacketDetail />} />
         <Route path="/define/brd" element={<BrdFlow />} />
+        <Route path="/define/prd" element={<PrdFlow />} />
         <Route path="/dev/external-logs" element={<ExternalLogs />} />
         <Route path="/dev/workspace" element={<DevWorkspace />} />
         <Route path="/dev/pr" element={<PullRequest />} />

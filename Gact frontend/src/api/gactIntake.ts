@@ -2,6 +2,7 @@
 // Every call sends the signed-in session's token; the server stores each intake
 // under that account and the "Prove and define" module.
 import { ApiError, apiRequest, loadSession } from './gactAuth'
+import { chooseProject } from './project'
 
 export type IntakeTier = 'T1' | 'T2' | 'T3'
 export type IntakeVoiceField = 'problem' | 'named_user' | 'business_owner'
@@ -21,6 +22,8 @@ export interface Intake {
   account_id: string
   module: string
   status: 'draft' | 'submitted'
+  /** Whose project it is, when it is not your own. */
+  owner?: string
   problem: string
   named_user: string
   business_owner: string
@@ -46,8 +49,12 @@ export const listIntakes = (status?: Intake['status'], limit = 50) =>
 
 export const getIntake = (id: string) => authed<Intake>(`/${encodeURIComponent(id)}`)
 
-export const createIntake = (fields: IntakeFields, submit = false) =>
-  authed<Intake>('', { method: 'POST', body: JSON.stringify({ ...fields, submit }) })
+/** Starts a project, and makes it the one the Express pages work on. */
+export async function createIntake(fields: IntakeFields, submit = false) {
+  const intake = await authed<Intake>('', { method: 'POST', body: JSON.stringify({ ...fields, submit }) })
+  chooseProject(intake.id)
+  return intake
+}
 
 export const updateIntake = (id: string, fields: IntakeFields) =>
   authed<Intake>(`/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(fields) })
@@ -58,6 +65,7 @@ export const deleteIntake = (id: string) => authed<void>(`/${encodeURIComponent(
 
 /** The newest draft of the signed-in account, or null when there is none. */
 export async function latestDraft(): Promise<Intake | null> {
-  const { items } = await listIntakes('draft', 1)
+  // The CEO's list has everyone's projects; only continue your own draft.
+  const items = (await listIntakes('draft')).items.filter((i) => !i.owner)
   return items[0] ?? null
 }

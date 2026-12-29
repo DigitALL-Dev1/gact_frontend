@@ -57,6 +57,11 @@ def zain(client):
 
 
 @pytest.fixture()
+def janet(client):
+    return headers(client, "hcm-staff", {"staff_id_or_email": "GL-0007", "password": PASSWORD})
+
+
+@pytest.fixture()
 def bernard(client):
     return headers(client, "hcm-staff", {"staff_id_or_email": "GL-0001", "password": PASSWORD})
 
@@ -101,9 +106,9 @@ def test_submit_on_create(client, zain):
     assert asyncio.run(intakes.count_documents({})) == 1
 
 
-def test_each_account_sees_only_its_own(client, zain, bernard):
+def test_each_account_sees_only_its_own(client, zain, janet):
     mine = client.post(URL, json={"problem": "Zain's problem"}, headers=zain).json()
-    client.post(URL, json={"problem": "Bernard's problem"}, headers=bernard)
+    client.post(URL, json={"problem": "Janet's problem"}, headers=janet)
     client.post(URL, json={**COMPLETE, "submit": True}, headers=zain)
 
     listing = client.get(URL, headers=zain).json()
@@ -112,9 +117,9 @@ def test_each_account_sees_only_its_own(client, zain, bernard):
     assert drafts["total"] == 1 and drafts["items"][0]["id"] == mine["id"]
 
     # Another account cannot read, change or delete it; it looks as if it does not exist.
-    assert client.get(f"{URL}/{mine['id']}", headers=bernard).status_code == 404
-    assert client.patch(f"{URL}/{mine['id']}", json={"problem": "Taken over"}, headers=bernard).status_code == 404
-    assert client.delete(f"{URL}/{mine['id']}", headers=bernard).status_code == 404
+    assert client.get(f"{URL}/{mine['id']}", headers=janet).status_code == 404
+    assert client.patch(f"{URL}/{mine['id']}", json={"problem": "Taken over"}, headers=janet).status_code == 404
+    assert client.delete(f"{URL}/{mine['id']}", headers=janet).status_code == 404
     assert client.get(f"{URL}/{mine['id']}", headers=zain).json()["problem"] == "Zain's problem"
 
 
@@ -139,3 +144,16 @@ def test_bad_values_are_refused(client, zain):
     bad_cap = client.post(URL, json={"research_cap_usd": 0}, headers=zain)
     unknown = client.post(URL, json={"account_id": "acc-bg"}, headers=zain)
     assert [r.status_code for r in (too_long, bad_tier, bad_cap, unknown)] == [422] * 4
+
+
+def test_the_ceo_opens_and_edits_every_project_but_deletes_only_their_own(client, zain, bernard):
+    theirs = client.post(URL, json={"problem": "Zain's problem"}, headers=zain).json()
+    client.post(URL, json={"problem": "The CEO's own"}, headers=bernard)
+    listed = client.get(URL, headers=bernard).json()
+    assert listed["total"] == 2 and {i["problem"]: i["owner"] for i in listed["items"]} == {"Zain's problem": "Zain Israr", "The CEO's own": ""}
+    assert client.get(f"{URL}/{theirs['id']}", headers=bernard).status_code == 200
+    assert client.patch(f"{URL}/{theirs['id']}", json={"problem": "Clearer"}, headers=bernard).json()["problem"] == "Clearer"
+    # It is still Zain's project.
+    assert client.get(f"{URL}/{theirs['id']}", headers=zain).json()["problem"] == "Clearer"
+    assert client.delete(f"{URL}/{theirs['id']}", headers=bernard).status_code == 404
+    assert [i["problem"] for i in client.get(URL, headers=zain).json()["items"]] == ["Clearer"]

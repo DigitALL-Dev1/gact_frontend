@@ -5,6 +5,7 @@ import { ApiError } from '../api/gactAuth'
 import { createIntake, latestDraft, submitIntake, updateIntake, type Intake as SavedIntake, type IntakeFields, type IntakeVoiceField } from '../api/gactIntake'
 import { objectives } from '../data/mock25'
 import { useStore } from '../state/store'
+import { forgetUnsaved, useUnsaved } from '../state/unsaved'
 import '../styles/intake.css'
 
 interface Form { problem: string; user: string; owner: string; objective: string; tier: string; cap: string }
@@ -170,6 +171,9 @@ export default function Intake() {
     try { return { problem: '', user: '', owner: user.name, objective: '', tier: '', cap: '40', ...JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') } }
     catch { return { problem: '', user: '', owner: user.name, objective: '', tier: '', cap: '40' } }
   })
+  // The form as it was last saved or loaded.
+  const [kept, setKept] = useState(() => JSON.stringify(form))
+  useUnsaved(JSON.stringify(form) !== kept && 'This problem is not saved.')
   // The server copy of this intake while it is a draft; null until it is first saved.
   const [draftId, setDraftId] = useState<string | null>(null)
   const [voiceFields, setVoiceFields] = useState<IntakeVoiceField[]>([])
@@ -183,7 +187,9 @@ export default function Intake() {
       .then((d) => {
         if (!live || !d) return
         setDraftId(d.id)
-        setForm(fromApi(d, user.name))
+        const saved = fromApi(d, user.name)
+        setForm(saved)
+        setKept(JSON.stringify(saved))
         setVoiceFields(d.voice_fields)
       })
       .catch((e) => { if (live) toast(`Could not load your saved draft. ${errorText(e)}`, 'red') })
@@ -234,6 +240,7 @@ export default function Intake() {
       setDraftId(null)
     }
     localStorage.removeItem(DRAFT_KEY)
+    forgetUnsaved()
     log('Submitted intake for G0', form.problem)
     // Express path: intake is followed by the BRD; Assured waits for the G0 decision.
     if (track === 'Express') {
@@ -248,6 +255,7 @@ export default function Intake() {
   async function saveDraft() {
     if (!signedIn) {
       localStorage.setItem(DRAFT_KEY, JSON.stringify(form))
+      setKept(JSON.stringify(form))
       log('Saved intake draft', form.problem || 'Untitled problem')
       toast('Draft saved on this device. Sign in to save it to your account.', 'blue')
       return
@@ -257,6 +265,7 @@ export default function Intake() {
       const payload = toApi(form, voiceFields)
       const saved = draftId ? await updateIntake(draftId, payload) : await createIntake(payload)
       setDraftId(saved.id)
+      setKept(JSON.stringify(form))
       localStorage.removeItem(DRAFT_KEY)
       log('Saved intake draft', form.problem || 'Untitled problem')
       toast('Draft saved to your account.', 'blue')

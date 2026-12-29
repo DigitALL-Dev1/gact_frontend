@@ -1,379 +1,460 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Badge, Page, Sparkle } from '../../components/ui'
+import { Badge, Page, Panel, Sparkle } from '../../components/ui'
 import { SecondFactorModal } from '../../components/Decision'
-import { useStore } from '../../state/store'
+import { PanZoom } from '../../components/PanZoom'
+import { useNewer } from '../../api/cache'
+import { ApiError } from '../../api/gactAuth'
+import { getSavedBrd } from '../../api/expressBrd'
+import { currentProject } from '../../api/project'
 import {
-  CHANGE_IDEAS, aiChange, currentBrdHtml, deadEnds, newScreen, planFromBrd, readBrd, screensForFeature,
-  type El, type GenScreen, type ScreenSpec, type ScreenStatus,
-} from '../../data/screenGen'
+  approveScreens, generateScreens, getScreens, planScreens, proposeChange, saveRevision, saveScreenList,
+  type ChangeProposal, type Device, type El, type Screen, type ScreenInfo, type ScreenSet,
+} from '../../api/expressScreens'
+import { useStore } from '../../state/store'
+import { useUnsaved } from '../../state/unsaved'
+import { ScreenRender } from './ScreenRender'
 import '../../styles/screens.css'
 
-const STORE_KEY = 'gact.screens.v4'
-interface Saved { brdHash: string; syncedAt: string; screens: GenScreen[] }
-const now = () => new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-const STATUS_TONE: Record<ScreenStatus, 'grey' | 'blue' | 'violet' | 'green'> = { Planned: 'grey', Generated: 'blue', Changed: 'violet', Approved: 'green' }
+type View = 'list' | 'canvas' | 'grid'
+type Filter = 'All' | Device
 
-/* ---------- Drawing a screen from its description ---------- */
-function Element({ el, accent, desktop }: { el: El; accent: string; desktop: boolean }) {
-  switch (el.t) {
-    case 'header': return <div className="sr-header">{el.back && <span className="sr-back">‹</span>}<strong>{el.title}</strong></div>
-    case 'search': return <div className="sr-search">⌕ {el.placeholder}</div>
-    case 'stats': return <div className="sr-stats">{el.items.map((s) => <div key={s.label} className="sr-stat"><span>{s.label}</span><strong style={{ color: accent }}>{s.value}</strong></div>)}</div>
-    case 'list': return <div className="sr-card"><div className="sr-card-title">{el.title}</div>{el.rows.map((r) => <div key={r} className="sr-row"><span>{r}</span><span className="sr-chev">›</span></div>)}</div>
-    case 'form': return <div className="sr-card">{el.fields.map((f) => <div key={f} className="sr-field"><span>{f}</span><div className="sr-input" /></div>)}</div>
-    case 'map': return (
-      <div className="sr-map">
-        <svg viewBox="0 0 200 110" preserveAspectRatio="none" aria-hidden="true"><path d="M10 60 L45 25 L90 32 L120 55 L160 48 L190 80 L150 100 L80 96 L30 88 Z" fill="#dcebe0" stroke="#9cc3a6" strokeWidth="1.5" /></svg>
-        {Array.from({ length: Math.min(el.pins, 9) }, (_, i) => <span key={i} className="sr-pin" style={{ left: `${18 + ((i * 37) % 64)}%`, top: `${30 + ((i * 23) % 45)}%`, background: i % 4 === 3 ? '#d97706' : accent }} />)}
-      </div>
-    )
-    case 'chart': return <div className="sr-card"><div className="sr-card-title">{el.title}</div><div className="sr-bars">{[40, 65, 50, 80, 72, 90].map((h, i) => <span key={i} style={{ height: `${h}%`, background: accent }} />)}</div></div>
-    case 'button': return <div className="sr-button" style={{ background: accent }}>{el.label}</div>
-    case 'tabs': return desktop ? null : <div className="sr-tabs">{el.items.map((t, i) => <span key={t} style={i === 0 ? { color: accent, fontWeight: 700 } : undefined}>{t}</span>)}</div>
-    case 'banner': return <div className={`sr-banner ${el.tone}`}>{el.text}</div>
-    case 'detail': return <div className="sr-card">{el.rows.map(([k, v]) => <div key={k} className="sr-row"><span className="sr-muted">{k}</span><strong>{v}</strong></div>)}</div>
-    case 'voice': return <div className="sr-voice"><span className="sr-mic" style={{ background: accent }}>🎤</span><div className="sr-wave">{Array.from({ length: 16 }, (_, i) => <i key={i} style={{ height: `${20 + ((i * 47) % 70)}%`, background: accent }} />)}</div><span className="sr-muted">"Mary Kila, six members, Butibam"</span></div>
-  }
+const STATUS: Record<Screen['status'], { label: string; tone: 'grey' | 'blue' | 'violet' | 'green' }> = {
+  planned: { label: 'Planned', tone: 'grey' }, generated: { label: 'Generated', tone: 'blue' },
+  changed: { label: 'Changed', tone: 'violet' }, approved: { label: 'Approved', tone: 'green' },
 }
+const DEVICE: Record<Device, string> = { phone: 'Phone', web: 'Desktop' }
+const MAX_SCREENS = 24
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Please try again.')
+const timeText = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
-export function ScreenRender({ spec, device }: { spec: ScreenSpec; device: 'phone' | 'desktop' }) {
-  const desktop = device === 'desktop'
-  const tabs = spec.elements.find((e) => e.t === 'tabs')
-  const body = spec.elements.filter((e) => e.t !== 'tabs')
-  return (
-    <div className={`sr-frame ${desktop ? 'desktop' : 'phone'} ${spec.dark ? 'dark' : ''}`}>
-      {desktop ? (
-        <div className="sr-desk">
-          <div className="sr-side" style={{ background: spec.dark ? '#0f1416' : undefined }}>
-            <div className="sr-logo" style={{ color: spec.accent }}>Ples SMS</div>
-            {(tabs && tabs.t === 'tabs' ? tabs.items : ['Dashboard', 'Records', 'Reports', 'Settings']).map((t, i) => <div key={t} className="sr-side-item" style={i === 0 ? { color: spec.accent, fontWeight: 700 } : undefined}>{t}</div>)}
-          </div>
-          <div className="sr-desk-body">{body.map((el, i) => <Element key={i} el={el} accent={spec.accent} desktop />)}</div>
-        </div>
-      ) : (
-        <>
-          <div className="sr-statusbar"><span>9:41</span><span>▮▮▮ 4G</span></div>
-          <div className="sr-body">{body.map((el, i) => <Element key={i} el={el} accent={spec.accent} desktop={false} />)}</div>
-          {tabs && <Element el={tabs} accent={spec.accent} desktop={false} />}
-        </>
-      )}
-    </div>
-  )
-}
+/** What the stream has sent so far for the screens being drawn now. */
+interface Run { ids: string[]; live: Record<string, El[]>; drawing: string[]; finished: number }
 
-/** A screen scaled down to a thumbnail. */
-function Thumb({ spec, device = 'phone' }: { spec: ScreenSpec; device?: 'phone' | 'desktop' }) {
-  return <div className={`thumb ${device}`}><div className="thumb-inner"><ScreenRender spec={spec} device={device} /></div></div>
+function StatusBadge({ screen, run }: { screen: Screen; run: Run | null }) {
+  if (run?.drawing.includes(screen.id)) return <Badge tone="violet">Drawing…</Badge>
+  if (screen.outdated) return <Badge tone="amber">Plan changed</Badge>
+  return <Badge tone={STATUS[screen.status].tone}>{STATUS[screen.status].label}</Badge>
 }
 
 /* ---------- Page ---------- */
-/** S18 Screen designer: screens planned from the BRD, generated as a set, changed with AI (FR-DEF-03, 06 to 08). */
+/** S18 Screen designer: screens planned from the saved BRD, drawn by the AI as a stream, then changed and approved (FR-DEF-03, 06 to 08). */
 export default function ScreenStudio() {
   const { log, toast, can, user, addDecision } = useStore()
-  const [brdHtml] = useState(currentBrdHtml)
-  const brd = useMemo(() => readBrd(brdHtml), [brdHtml])
-  const plan = useMemo(() => planFromBrd(brd), [brd])
-
-  const [saved, setSaved] = useState<Saved>(() => {
-    try { const s = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null') as Saved | null; if (s?.screens?.length) return s } catch { /* fresh start */ }
-    return { brdHash: brd.hash, syncedAt: now(), screens: plan.map(newScreen) }
-  })
-  useEffect(() => { localStorage.setItem(STORE_KEY, JSON.stringify(saved)) }, [saved])
-  const screens = saved.screens
-
-  const [generating, setGenerating] = useState<number | null>(null)
-  const [filter, setFilter] = useState<'All' | 'Officer app' | 'Manager web'>('All')
-  const [view, setView] = useState<'canvas' | 'grid'>(() => (localStorage.getItem('gact.screens.view') as 'canvas' | 'grid') || 'canvas')
+  const [loading, setLoading] = useState(true)
+  const [intakeId, setIntakeId] = useState<string | null>(null)
+  const [hasBrd, setHasBrd] = useState(false)
+  const [set, setSet] = useState<ScreenSet | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [planning, setPlanning] = useState(false)
+  const [run, setRun] = useState<Run | null>(null)
+  const [failures, setFailures] = useState<Record<string, string>>({})
+  const [view, setView] = useState<View>('list')
+  const [filter, setFilter] = useState<Filter>('All')
+  const [listDirty, setListDirty] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  useEffect(() => { localStorage.setItem('gact.screens.view', view) }, [view])
   const [openId, setOpenId] = useState<string | null>(null)
   const [twoFactor, setTwoFactor] = useState(false)
-  const stop = useRef(false)
+  const abort = useRef<AbortController | null>(null)
+  const closePanel = useCallback(() => setOpenId(null), [])
 
-  // Sync with the BRD: which screens it now needs that we do not have, and the reverse.
-  const planIds = plan.map((p) => p.id)
-  const toAdd = plan.filter((p) => !screens.some((s) => s.id === p.id))
-  const toRemove = screens.filter((s) => !planIds.includes(s.id))
-  const brdChanged = saved.brdHash !== brd.hash && (toAdd.length > 0 || toRemove.length > 0)
+  const newer = useNewer(planning || !!run || listDirty || !!openId || twoFactor)
+  useUnsaved(listDirty && 'Your changes to the screen list are not saved.')
+  // The newest intake of this account, its BRD and its screens, as on the BRD page.
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const intake = await currentProject()
+        if (!intake) { if (!cancelled) setLoading(false); return }
+        const [brd, screens] = await Promise.all([getSavedBrd(intake.id), getScreens(intake.id)])
+        if (cancelled) return
+        setIntakeId(intake.id)
+        setHasBrd(!!brd)
+        setSet(screens)
+        if (screens?.screens.some((s) => s.elements.length)) setView('canvas')
+      } catch (e) {
+        if (!cancelled) setError(errorText(e))
+      }
+      if (!cancelled) setLoading(false)
+    })()
+    return () => { cancelled = true; abort.current?.abort() }
+  }, [newer])
 
-  function syncWithBrd() {
-    const kept = screens.filter((s) => planIds.includes(s.id))
-    const added = toAdd.map((p) => newScreen(p, 0))
-    const ordered = planIds.map((id) => [...kept, ...added].find((s) => s.id === id)!).map((s, i) => ({ ...s, code: `P${String(i + 1).padStart(2, '0')}` }))
-    setSaved({ brdHash: brd.hash, syncedAt: now(), screens: ordered })
-    log('Synced screens with BRD', `${brd.product} BRD ${brd.version}: ${added.length} added, ${toRemove.length} removed`)
-    toast(`Synced with the BRD: ${added.length} added, ${toRemove.length} removed.`)
-  }
-
-  const counts = {
-    planned: screens.length,
-    generated: screens.filter((s) => s.status !== 'Planned').length,
-    changed: screens.filter((s) => s.history.length > 1).length,
-    approved: screens.filter((s) => s.status === 'Approved').length,
-  }
-  // A feature is covered when every screen it needs has been generated.
-  const isCovered = (name: string) => screensForFeature(name).every((id) => screens.some((s) => s.id === id && s.status !== 'Planned'))
-  const coveredFeatures = brd.features.filter((f) => isCovered(f.name)).length
-  const dead = deadEnds(screens)
-  const pending = screens.filter((s) => s.status === 'Planned')
-
-  async function generateAll() {
-    const ids = pending.map((s) => s.id)
-    if (!ids.length) return
-    stop.current = false
-    log('Started generating screens', `${ids.length} screens from ${brd.product} BRD ${brd.version}`)
-    for (let i = 0; i < ids.length; i++) {
-      if (stop.current) break
-      setGenerating(i)
-      await new Promise((r) => setTimeout(r, 350))
-      setSaved((sv) => ({ ...sv, screens: sv.screens.map((s) => s.id === ids[i] ? { ...s, status: 'Generated', revision: 1, history: [{ r: 1, note: `Generated from ${s.source}`, at: now(), spec: s.spec }] } : s) }))
+  async function plan() {
+    if (!intakeId) return
+    setPlanning(true); setError(null)
+    try {
+      const next = await planScreens(intakeId)
+      setSet(next)
+      setFailures({})
+      setListDirty(false)
+      setView('list')
+      log('Planned screens from the BRD', `${next.screens.length} screens, ${next.product}`)
+      toast(`${next.screens.length} screens planned from the BRD.`, 'violet')
+    } catch (e) {
+      setError(errorText(e))
     }
-    setGenerating(null)
-    toast(stop.current ? 'Generation stopped.' : `${ids.length} screens generated.`)
-    log('Generated screens', `${ids.length} screens, GX1X`)
+    setPlanning(false)
   }
 
-  function approveAll() {
-    setSaved((sv) => ({ ...sv, screens: sv.screens.map((s) => ({ ...s, status: 'Approved' })) }))
-    log('Approved screen set', `${screens.length} screens, ${brd.product}`)
-    addDecision({ decision: `Approve ${brd.product} screen set, ${screens.length} screens`, options: 'Approve, return', review: 'PRD' })
-    toast('Screen set approved. It is now the design baseline.')
+  async function generate(ids?: string[]) {
+    if (!intakeId || !set || run) return
+    const controller = new AbortController()
+    abort.current = controller
+    setError(null)
+    setFailures((f) => (ids ? Object.fromEntries(Object.entries(f).filter(([id]) => !ids.includes(id))) : {}))
+    setRun({ ids: ids ?? [], live: {}, drawing: [], finished: 0 })
+    if (view === 'list') setView('canvas')
+    try {
+      await generateScreens(intakeId, (e) => {
+        const drop = (r: Run, id: string): Run => {
+          const { [id]: _, ...live } = r.live
+          return { ...r, live, drawing: r.drawing.filter((d) => d !== id), finished: r.finished + 1 }
+        }
+        switch (e.type) {
+          case 'start': setRun((r) => r && { ...r, ids: e.ids }); break
+          case 'screen_start': setRun((r) => r && { ...r, drawing: [...r.drawing, e.id], live: { ...r.live, [e.id]: [] } }); break
+          case 'element': setRun((r) => r && { ...r, live: { ...r.live, [e.id]: [...(r.live[e.id] ?? []), e.element] } }); break
+          case 'screen_done':
+            setSet((s) => s && { ...s, status: 'draft', screens: s.screens.map((x) => (x.id === e.id ? { ...x, elements: e.elements, revision: e.revision, status: 'generated', outdated: false } : x)) })
+            setRun((r) => r && drop(r, e.id))
+            break
+          case 'screen_error':
+            setFailures((f) => ({ ...f, [e.id]: e.message }))
+            setRun((r) => r && drop(r, e.id))
+            break
+          case 'failed': setError(e.message); break
+          case 'done':
+            log('Generated screens', `${e.done} screens, ${set.product}`)
+            toast(e.failed ? `${e.done} screens generated, ${e.failed} failed. Try the failed ones again.` : `${e.done} screen${e.done === 1 ? '' : 's'} generated.`, e.failed ? 'red' : 'green')
+        }
+      }, controller.signal, ids)
+    } catch (e) {
+      if (!controller.signal.aborted) setError(errorText(e))
+    }
+    abort.current = null
+    setRun(null)
+    // Take the stored set, with its revision history. After Stop, finished screens are kept.
+    try { const next = await getScreens(intakeId); if (next) setSet(next) } catch { /* what is on screen is still right */ }
   }
 
-  const visible = screens.filter((s) => filter === 'All' || s.audience === filter)
+  /** Gives every phone screen a desktop version and draws the new ones. What is already drawn stays. */
+  async function addDesktop() {
+    if (!set) return
+    setError(null)
+    try {
+      const next = await saveScreenList(set.intake_id, set.screens.filter((s) => !s.version_of).map((s) => ({ ...s, desktop: true })))
+      setSet(next)
+      log('Added desktop screens', `${next.screens.filter((s) => s.version_of).length} screens, ${next.product}`)
+      await generate(next.screens.filter((s) => s.version_of && !s.elements.length).map((s) => s.id))
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+
+  async function approve() {
+    if (!intakeId || !set) return
+    try {
+      setSet(await approveScreens(intakeId))
+      log('Approved screen set', `${set.screens.length} screens, ${set.product}`)
+      addDecision({ decision: `Approve ${set.product} screen set, ${set.screens.length} screens`, options: 'Approve, return', review: 'PRD' })
+      toast('Screen set approved. It is now the design baseline.', 'green')
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+
+  const crumbs = [{ label: 'Prove and define', to: '/prove' }, { label: 'BRD', to: '/define/brd' }, { label: 'Screens' }]
+  const alert = error && <p role="alert" className="studio-error">{error}</p>
+
+  if (!set) {
+    return (
+      <Page code="S18" crumbs={crumbs} title="Screen designer" hideShare>
+        {alert}
+        {loading ? <p className="muted late" role="status">Loading your screens…</p>
+          : planning ? <Planning />
+          : !hasBrd ? (
+            <Panel title="Write the BRD first" sub="The screens are made from it">
+              <p>There is no saved BRD for your intake yet. Generate or write it, save it, then come back here.</p>
+              <Link className="btn btn-primary" to="/define/brd">Go to the BRD</Link>
+            </Panel>
+          ) : (
+            <Panel title="Plan the screens from your BRD" sub="The AI reads your saved BRD and lists the screens it needs">
+              <p>You review the list before any screen is drawn.</p>
+              <button className="btn btn-primary" onClick={plan}>Plan the screens</button>
+            </Panel>
+          )}
+      </Page>
+    )
+  }
+
+  const screens = set.screens
+  const todo = screens.filter((s) => s.status === 'planned' || s.outdated)
+  const drawn = screens.filter((s) => s.elements.length)
+  const approved = set.status === 'approved'
+  const planned = screens.filter((s) => !s.version_of)
+  const phoneOnly = planned.filter((s) => s.device === 'phone' && !screens.some((x) => x.version_of === s.id))
+  // A screen and its desktop version count as one when checking that something leads to it.
+  const baseOf = new Map(screens.map((s) => [s.id, s.version_of || s.id]))
+  const reachable = new Set(screens.flatMap((s) => [...s.links.map((l) => baseOf.get(l)), ...(s.nav_label ? [s.id] : [])]))
+  const orphans = planned.slice(1).filter((s) => !reachable.has(s.id))
+  const visible = screens.filter((s) => filter === 'All' || s.device === filter)
   const open = screens.find((s) => s.id === openId) ?? null
-  const updateScreen = (id: string, fn: (s: GenScreen) => GenScreen) => setSaved((sv) => ({ ...sv, screens: sv.screens.map((s) => (s.id === id ? fn(s) : s)) }))
-
-  const allGenerated = pending.length === 0
-  const approveBlock = !allGenerated ? 'Generate every screen first.' : dead.length ? 'Fix the dead ends first.' : counts.approved === screens.length ? 'Already approved.' : !can('approve') ? `Only the CEO approves the set. You are ${user.role}.` : ''
+  const busy = !!run || planning
+  const covered = set.requirements.length - set.uncovered.length
+  const approveBlock = approved ? 'Already approved.' : !can('approve') ? `Only the CEO approves the set. You are ${user.role}.` : ''
 
   return (
     <Page
       code="S18"
-      crumbs={[{ label: 'Design and invest' }, { label: brd.product }, { label: 'Screens' }]}
-      title={`Screen designer, ${brd.product}`}
+      crumbs={crumbs}
+      title={`Screen designer, ${set.product}`}
       actions={{
-        primary: pending.length
-          ? { label: generating !== null ? `Generating ${generating + 1} of ${pending.length + generating}…` : `Generate all ${pending.length === screens.length ? '' : 'remaining '}screens`, onClick: generateAll, disabled: generating !== null }
-          : { label: 'Approve screen set', onClick: () => setTwoFactor(true), disabled: !!approveBlock, reason: approveBlock },
-        secondary: [{ label: 'Sync with BRD', onClick: syncWithBrd, disabled: !brdChanged && saved.brdHash === brd.hash }, { label: 'Screen history', to: '/design/history' }],
+        primary: run ? { label: `Drawing ${Math.min(run.finished + 1, run.ids.length || 1)} of ${run.ids.length || todo.length}…`, disabled: true }
+          : todo.length ? { label: drawn.length ? `Generate ${todo.length} remaining` : `Generate ${todo.length} screens`, onClick: () => generate(), disabled: busy || listDirty, reason: listDirty ? 'Save the screen list first.' : undefined }
+          : { label: 'Approve screen set', onClick: () => setTwoFactor(true), disabled: busy || !!approveBlock, reason: approveBlock },
+        secondary: [{ label: planning ? 'Planning…' : 'Plan again from BRD', onClick: plan, disabled: busy || listDirty, reason: listDirty ? 'Save the screen list first.' : undefined }],
       }}
       keyFigures={[
-        { label: 'Screens planned', value: counts.planned, tone: 'blue' },
-        { label: 'Generated', value: `${counts.generated} of ${counts.planned}`, tone: counts.generated === counts.planned ? 'green' : 'amber' },
-        { label: 'Changed by AI', value: counts.changed, tone: 'violet' },
-        { label: 'Approved', value: counts.approved, tone: counts.approved === counts.planned ? 'green' : 'grey' },
-        { label: 'BRD features covered', value: `${coveredFeatures} of ${brd.features.length}`, tone: coveredFeatures === brd.features.length ? 'green' : 'amber' },
+        { label: 'Screens planned', value: screens.length, tone: 'blue' },
+        { label: 'Generated', value: `${drawn.length} of ${screens.length}`, tone: drawn.length === screens.length ? 'green' : 'amber' },
+        ...(set.requirements.length ? [{ label: 'BRD requirements covered', value: `${covered} of ${set.requirements.length}`, tone: set.uncovered.length ? 'amber' as const : 'green' as const }] : []),
       ]}
     >
-      {/* Where the screens come from */}
+      {alert}
+      {planning && <Planning />}
+
       <section className="card brd-source">
         <div className="brd-source-head">
           <div>
-            <h2 className="card-title">Source: {brd.product} BRD {brd.version && `V${brd.version}`}</h2>
-            <p className="muted small">Synced {saved.syncedAt}. Each screen comes from a feature in the BRD's scope, USPs or processes.</p>
+            <h2 className="card-title">Made from your saved BRD: {set.product}</h2>
+            <p className="muted small">Last updated {timeText(set.updated_at)}. Drawn by {set.model}. Sample names and figures on the screens are placeholders.</p>
           </div>
-          {brdChanged
-            ? <span className="badge badge-amber">BRD changed: {toAdd.length} to add, {toRemove.length} to remove</span>
+          {set.brd_changed
+            ? <span className="badge badge-amber">The BRD changed. Plan again to update the screens.</span>
             : <span className="badge badge-green">In sync with the BRD</span>}
-          <Link to="/define?doc=brd" className="link-btn">Open BRD</Link>
+          <Link to="/define/brd" className="link-btn">Open BRD</Link>
         </div>
-        <div className="feature-chips">
-          {brd.features.map((f) => {
-            const done = isCovered(f.name)
-            return <span key={f.name} className={`feature-chip ${done ? 'done' : ''}`} title={`From ${f.source}`}>{done ? '✓ ' : ''}{f.name}</span>
-          })}
-        </div>
-        {brdChanged && (
-          <div className="sync-diff">
-            {toAdd.map((p) => <span key={p.id} className="badge badge-green">+ {p.name}</span>)}
-            {toRemove.map((s) => <span key={s.id} className="badge badge-red">− {s.name}</span>)}
-            <button className="btn btn-secondary btn-sm" onClick={syncWithBrd}>Sync now</button>
-          </div>
+        {(set.uncovered.length > 0 || orphans.length > 0) && (
+          <ul className="screen-checks small">
+            {set.uncovered.length > 0 && <li><strong>No screen covers:</strong> {set.uncovered.join(', ')}</li>}
+            {orphans.length > 0 && <li><strong>No link leads to:</strong> {orphans.map((s) => s.name).join(', ')}</li>}
+          </ul>
         )}
       </section>
 
-      {generating !== null && (
-        <div className="gen-progress" role="status" aria-live="polite">
-          <div className="row between"><span><Sparkle /> Generating <strong>{pending[0]?.name ?? 'screens'}</strong> from the BRD with GX1X components…</span><button className="btn btn-ghost btn-sm" onClick={() => { stop.current = true }}>Stop</button></div>
-          <div className="ready-bar"><span style={{ width: `${(counts.generated / counts.planned) * 100}%` }} /></div>
+      {phoneOnly.length > 0 && !run && !planning && view !== 'list' && (
+        <div className="desktop-offer">
+          <span><strong>{phoneOnly.length === planned.length ? 'These screens are for phones only.' : `${phoneOnly.length} of the screens are for phones only.`}</strong> The AI can make a desktop version from each phone screen.</span>
+          <button className="btn btn-primary btn-sm" onClick={addDesktop}>Generate desktop screens</button>
+        </div>
+      )}
+
+      {run && (
+        <div className="gen-progress">
+          <div className="row between">
+            <span role="status" aria-live="polite"><Sparkle /> {run.drawing.length ? <>Drawing <strong>{run.drawing.map((id) => screens.find((s) => s.id === id)?.name).join(', ')}</strong></> : 'Reading the BRD…'}</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => abort.current?.abort()}>Stop</button>
+          </div>
+          <div className="ready-bar"><span style={{ width: `${run.ids.length ? (run.finished / run.ids.length) * 100 : 0}%` }} /></div>
+        </div>
+      )}
+
+      {Object.keys(failures).length > 0 && !run && (
+        <div className="screen-failures" role="alert">
+          {Object.entries(failures).map(([id, message]) => {
+            const s = screens.find((x) => x.id === id)
+            return s && <div key={id} className="row between"><span><strong>{s.name}:</strong> {message}</span><button className="btn btn-secondary btn-sm" onClick={() => generate([id])}>Try again</button></div>
+          })}
         </div>
       )}
 
       <div className="gallery-head">
         <div className="seg static" role="tablist" aria-label="View">
-          <button role="tab" aria-selected={view === 'canvas'} className={view === 'canvas' ? 'on' : ''} onClick={() => setView('canvas')}>Canvas</button>
-          <button role="tab" aria-selected={view === 'grid'} className={view === 'grid' ? 'on' : ''} onClick={() => setView('grid')}>Grid</button>
-        </div>
-        <div className="seg static" role="tablist" aria-label="Filter screens">
-          {(['All', 'Officer app', 'Manager web'] as const).map((f) => (
-            <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
-              {f} <span className="muted">{f === 'All' ? screens.length : screens.filter((s) => s.audience === f).length}</span>
-            </button>
+          {([['list', 'Screen list'], ['canvas', 'Canvas'], ['grid', 'Grid']] as const).map(([v, label]) => (
+            <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} disabled={v !== 'list' && listDirty} onClick={() => setView(v)}>{label}</button>
           ))}
         </div>
-        <span className={`badge badge-${dead.length ? 'red' : 'green'}`} title={dead.map((d) => `${d.from} → ${d.to}`).join(', ')}>
-          {dead.length ? `${dead.length} dead ends` : 'Route check: no dead ends'}
-        </span>
+        {view !== 'list' && (
+          <div className="seg static" role="tablist" aria-label="Filter screens">
+            {(['All', 'phone', 'web'] as const).map((f) => (
+              <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
+                {f === 'All' ? 'All' : DEVICE[f]} <span className="muted">{f === 'All' ? screens.length : screens.filter((s) => s.device === f).length}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {view === 'canvas' ? (
-        <ScreenCanvas
-          title={`${brd.product} screens`}
-          screens={visible}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          onOpen={(id) => setOpenId(id)}
-        />
-      ) : (
-      <div className="gallery">
-        {visible.map((s) => (
-          <button key={s.id} className={`screen-card ${s.status === 'Planned' ? 'planned' : ''}`} onClick={() => s.status !== 'Planned' && setOpenId(s.id)} disabled={s.status === 'Planned'} aria-label={`${s.code} ${s.name}, ${s.status}`}>
-            <div className="screen-card-thumb">
-              {s.status === 'Planned' ? <div className="thumb-empty"><span>Not generated yet</span></div> : <Thumb spec={s.spec} device={s.audience === 'Manager web' ? 'desktop' : 'phone'} />}
-            </div>
-            <div className="screen-card-meta">
-              <div className="row between"><span className="code">{s.code}</span><Badge tone={STATUS_TONE[s.status]}>{s.status}</Badge></div>
-              <strong>{s.name}</strong>
-              <span className="muted small">{s.audience} · {s.revision ? `R${s.revision}` : 'No revision'}</span>
-              <span className="muted small src">From {s.source}</span>
-            </div>
-          </button>
-        ))}
-      </div>
+      {view === 'list' && <ListEditor key={set.updated_at} set={set} disabled={busy} onDirty={setListDirty}
+        onSave={async (list) => {
+          setError(null)
+          try { setSet(await saveScreenList(set.intake_id, list)); setListDirty(false); log('Saved screen list', `${list.length} screens, ${set.product}`); toast('Screen list saved.', 'green') } catch (e) { setError(errorText(e)) }
+        }} />}
+
+      {view === 'canvas' && <ScreenCanvas set={set} screens={visible} run={run} selectedId={selectedId} onSelect={setSelectedId} onOpen={setOpenId} />}
+
+      {view === 'grid' && (
+        <div className="gallery">
+          {visible.map((s) => {
+            const elements = run?.live[s.id] ?? s.elements
+            return (
+              <button key={s.id} className="screen-card" onClick={() => setOpenId(s.id)} disabled={!s.elements.length || !!run} aria-label={`${s.code} ${s.name}, ${STATUS[s.status].label}`}>
+                <div className="screen-card-thumb">
+                  {elements.length || run?.drawing.includes(s.id)
+                    ? <div className={`thumb ${s.device}`}><div className="thumb-inner"><ScreenRender screen={s} set={set} elements={elements} drawing={run?.drawing.includes(s.id)} /></div></div>
+                    : <div className="thumb-empty"><span>Not generated yet</span></div>}
+                </div>
+                <div className="screen-card-meta">
+                  <div className="row between"><span className="code">{s.code}</span><StatusBadge screen={s} run={run} /></div>
+                  <strong>{s.name}</strong>
+                  <span className="muted small">{DEVICE[s.device]}{s.revision ? ` · R${s.revision}` : ''}</span>
+                  <span className="muted small src">{s.used_by.join(', ')}</span>
+                </div>
+              </button>
+            )
+          })}
+        </div>
       )}
 
-      {open && <ScreenPanel screen={open} onClose={() => setOpenId(null)} onUpdate={(fn) => updateScreen(open.id, fn)} />}
+      {open && !!open.elements.length && !run && (
+        <ScreenPanel key={open.id} screen={open} set={set} onClose={closePanel} onOpen={setOpenId} onSet={setSet}
+          onRegenerate={() => { setOpenId(null); generate([open.id]) }} />
+      )}
 
-      <SecondFactorModal open={twoFactor} action={`Approve the ${brd.product} screen set, ${screens.length} screens`} onClose={() => setTwoFactor(false)} onVerified={() => { setTwoFactor(false); approveAll() }} />
+      <SecondFactorModal open={twoFactor} action={`Approve the ${set.product} screen set, ${screens.length} screens`} onClose={() => setTwoFactor(false)} onVerified={() => { setTwoFactor(false); approve() }} />
     </Page>
   )
 }
 
-/* ---------- Canvas: every screen at full size on a pannable, zoomable board ---------- */
-const FRAME = { phone: { w: 360, h: 760 }, desktop: { w: 1280, h: 800 } }
-const GAP_X = 120
-const GAP_Y = 170
-const LABEL_H = 56
-
-interface Placed { s: GenScreen; device: 'phone' | 'desktop'; x: number; y: number; w: number; h: number }
-
-function layout(screens: GenScreen[]): { items: Placed[]; width: number; height: number } {
-  const rows: { device: 'phone' | 'desktop'; list: GenScreen[] }[] = [
-    { device: 'phone' as const, list: screens.filter((s) => s.audience === 'Officer app') },
-    { device: 'desktop' as const, list: screens.filter((s) => s.audience === 'Manager web') },
-  ].filter((r) => r.list.length)
-  const items: Placed[] = []
-  let y = 0
-  let width = 0
-  for (const r of rows) {
-    const f = FRAME[r.device]
-    let x = 0
-    for (const s of r.list) { items.push({ s, device: r.device, x, y: y + LABEL_H, w: f.w, h: f.h }); x += f.w + GAP_X }
-    width = Math.max(width, x - GAP_X)
-    y += LABEL_H + f.h + GAP_Y
-  }
-  return { items, width, height: y - GAP_Y }
+function Planning() {
+  return (
+    <div className="gen-progress">
+      <span role="status" aria-live="polite"><Sparkle /> The AI is reading your BRD and working out the screens. This can take a minute.</span>
+    </div>
+  )
 }
 
-function ScreenCanvas({ title, screens, selectedId, onSelect, onOpen }: { title: string; screens: GenScreen[]; selectedId: string | null; onSelect: (id: string | null) => void; onOpen: (id: string) => void }) {
-  const box = useRef<HTMLDivElement>(null)
-  const { items, width, height } = useMemo(() => layout(screens), [screens])
-  const [view, setView] = useState({ x: 40, y: 40, z: 0.25 })
-  const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null)
+/* ---------- The screen list: reviewed by a person before anything is drawn ---------- */
+const splitList = (t: string) => t.split(',').map((x) => x.trim()).filter(Boolean)
 
-  const fit = () => {
-    const el = box.current
-    if (!el || !width) return
-    const pad = 60
-    const z = Math.min(1, (el.clientWidth - pad * 2) / width, (el.clientHeight - pad * 2) / height)
-    setView({ z, x: (el.clientWidth - width * z) / 2, y: Math.max(pad, (el.clientHeight - height * z) / 2) })
+function ListEditor({ set, disabled, onDirty, onSave }: { set: ScreenSet; disabled: boolean; onDirty: (dirty: boolean) => void; onSave: (list: ScreenInfo[]) => Promise<void> }) {
+  // Lists are edited as plain text, so commas can be typed freely.
+  const [rows, setRows] = useState(() => set.screens.filter((s) => !s.version_of).map((s, i) => ({ key: i, info: s as ScreenInfo, who: s.used_by.join(', '), actions: s.actions.join(', '), data: s.data.join(', ') })))
+  const nextKey = useRef(set.screens.length)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const update = (next: typeof rows) => { setRows(next); setDirty(true); onDirty(true) }
+  const edit = (key: number, patch: Partial<(typeof rows)[number]>, info?: Partial<ScreenInfo>) =>
+    update(rows.map((r) => (r.key === key ? { ...r, ...patch, info: { ...r.info, ...info } } : r)))
+  const move = (i: number, by: -1 | 1) => { const next = [...rows]; [next[i], next[i + by]] = [next[i + by], next[i]]; update(next) }
+  const blank = rows.some((r) => !r.info.name.trim())
+
+  useEffect(() => () => onDirty(false), [onDirty])
+
+  async function save() {
+    setSaving(true)
+    await onSave(rows.map((r) => ({ ...r.info, used_by: splitList(r.who), actions: splitList(r.actions), data: splitList(r.data) })))
+    setSaving(false)
   }
-  useEffect(() => { fit() }, [width, height]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const zoomAt = (factor: number, cx?: number, cy?: number) => setView((v) => {
-    const el = box.current!
-    const px = cx ?? el.clientWidth / 2, py = cy ?? el.clientHeight / 2
-    const z = Math.min(2, Math.max(0.08, v.z * factor))
-    return { z, x: px - ((px - v.x) * z) / v.z, y: py - ((py - v.y) * z) / v.z }
-  })
-
-  // Wheel zooms toward the cursor; a non-passive listener lets us stop the page scrolling.
-  useEffect(() => {
-    const el = box.current
-    if (!el) return
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      const r = el.getBoundingClientRect()
-      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top)
-      else setView((v) => ({ ...v, x: v.x - e.deltaX }))
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <section className="canvas" aria-label="Screens canvas">
-      <div className="canvas-bar">
-        <span className="canvas-title">☰ {title}</span>
-        <span className="canvas-hint">Drag to move · scroll to zoom · double-click a screen to open it</span>
-      </div>
-      <div
-        ref={box}
-        className="canvas-area"
-        onPointerDown={(e) => { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false } }}
-        onPointerMove={(e) => {
-          const d = drag.current
-          if (!d) return
-          if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true
-          if (d.moved) setView((v) => ({ ...v, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y }))
-        }}
-        onPointerUp={(e) => {
-          const d = drag.current
-          drag.current = null
-          if (d && !d.moved) {
-            const hit = (e.target as HTMLElement).closest('[data-screen]') as HTMLElement | null
-            onSelect(hit?.dataset.screen ?? null)
-          }
-        }}
-        onDoubleClick={(e) => { const hit = (e.target as HTMLElement).closest('[data-screen]') as HTMLElement | null; if (hit && hit.dataset.ready === '1') onOpen(hit.dataset.screen!) }}
-      >
-        <div className="canvas-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
-          {items.map(({ s, device, x, y, w, h }) => {
-            const ready = s.status !== 'Planned'
+    <section className="card screen-list" aria-label="Screen list">
+      <p className="muted small">Check the list before you generate: rename, add, remove or reorder screens, and say what each one is for. Separate items with commas.</p>
+      <fieldset disabled={disabled || saving}>
+        <ol className="list-plain">
+          {rows.map((r, i) => {
+            const n = i + 1
             return (
-              <div key={s.id} className="cv-item" style={{ left: x, top: y - LABEL_H, width: w }} data-screen={s.id} data-ready={ready ? '1' : '0'}>
-                <div className="cv-label" style={{ fontSize: Math.min(40, Math.max(20, 11 / view.z)), width: w + GAP_X - 24 }}>
-                  <span className="cv-icon">{device === 'phone' ? '▯' : '▭'}</span>
+              <li key={r.key}>
+                <span className="code">P{String(n).padStart(2, '0')}</span>
+                <div className="screen-list-fields">
+                  <div className="screen-list-top">
+                    <input className="input" aria-label={`Screen ${n} name`} placeholder="Screen name" maxLength={100} value={r.info.name} onChange={(e) => edit(r.key, {}, { name: e.target.value })} />
+                    <select className="input" aria-label={`Screen ${n} device`} value={r.info.device === 'web' ? 'web' : r.info.desktop ? 'both' : 'phone'}
+                      onChange={(e) => edit(r.key, {}, { device: e.target.value === 'web' ? 'web' : 'phone', desktop: e.target.value !== 'phone' })}>
+                      <option value="both">Phone and desktop</option><option value="phone">Phone only</option><option value="web">Desktop only</option>
+                    </select>
+                    <button type="button" className="btn btn-secondary btn-sm" aria-label={`Move screen ${n} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                    <button type="button" className="btn btn-secondary btn-sm" aria-label={`Move screen ${n} down`} disabled={i === rows.length - 1} onClick={() => move(i, 1)}>↓</button>
+                    <button type="button" className="btn btn-secondary btn-sm" aria-label={`Remove screen ${n}`} disabled={rows.length === 1} onClick={() => update(rows.filter((x) => x.key !== r.key))}>Remove</button>
+                  </div>
+                  <input className="input" aria-label={`Screen ${n} purpose`} placeholder="What it is for" maxLength={600} value={r.info.purpose} onChange={(e) => edit(r.key, {}, { purpose: e.target.value })} />
+                  <div className="screen-list-more">
+                    <label>Used by<input className="input" value={r.who} onChange={(e) => edit(r.key, { who: e.target.value })} /></label>
+                    <label>Actions<input className="input" value={r.actions} onChange={(e) => edit(r.key, { actions: e.target.value })} /></label>
+                    <label>Data shown<input className="input" value={r.data} onChange={(e) => edit(r.key, { data: e.target.value })} /></label>
+                  </div>
+                  {r.info.requirements.length > 0 && <span className="muted small">Covers {r.info.requirements.join(', ')}</span>}
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={rows.length >= MAX_SCREENS} onClick={() => update([...rows, {
+            key: nextKey.current++, who: '', actions: '', data: '',
+            info: { id: '', name: '', purpose: '', device: rows[rows.length - 1].info.device, used_by: [], actions: [], data: [], requirements: [], links: [], nav_label: '', show_nav: true, desktop: true },
+          }])}>+ Add screen</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!dirty || blank || saving} title={blank ? 'Give every screen a name.' : undefined} onClick={save}>{saving ? 'Saving…' : 'Save list'}</button>
+        </div>
+      </fieldset>
+    </section>
+  )
+}
+
+/* ---------- Canvas: every screen at full size on a pannable, zoomable board ---------- */
+function ScreenCanvas({ set, screens, run, selectedId, onSelect, onOpen }: { set: ScreenSet; screens: Screen[]; run: Run | null; selectedId: string | null; onSelect: (id: string | null) => void; onOpen: (id: string) => void }) {
+  const rows = useMemo(() => (['phone', 'web'] as const).map((d) => screens.filter((s) => s.device === d)).filter((r) => r.length), [screens])
+  const hitOf = (target: HTMLElement) => target.closest<HTMLElement>('[data-screen]')
+  return (
+    <PanZoom
+      label="Screens canvas"
+      title={<>☰ {set.product} screens</>}
+      hint="Drag to move · scroll to zoom · double-click a screen to open it"
+      // Fit when the set of screens changes and when drawing ends, not on every block that arrives.
+      fitKey={`${screens.map((s) => s.id + s.device).join()}|${!run}`}
+      onTap={(t) => onSelect(hitOf(t)?.dataset.screen ?? null)}
+      onDoubleTap={(t) => { const hit = hitOf(t); if (hit?.dataset.ready === '1') onOpen(hit.dataset.screen!) }}
+    >
+      {(view) => rows.map((row) => (
+        <div key={row[0].device} className={`cv-lane ${row[0].device}`}>
+          {row.map((s) => {
+            const drawing = !!run?.drawing.includes(s.id)
+            const elements = run?.live[s.id] ?? s.elements
+            const ready = !!s.elements.length && !run
+            return (
+              <div key={s.id} className={`cv-item ${s.device}`} data-screen={s.id} data-ready={ready ? '1' : '0'}>
+                <div className="cv-label" style={{ fontSize: Math.min(40, Math.max(20, 11 / view.z)) }}>
+                  <span className="cv-icon">{s.device === 'phone' ? '▯' : '▭'}</span>
                   <span className="cv-name">{s.code} {s.name}</span>
                   {selectedId === s.id && ready && <button className="cv-open" style={{ fontSize: 'inherit' }} onPointerDown={(e) => e.stopPropagation()} onClick={() => onOpen(s.id)}>Open ›</button>}
                 </div>
-                <div className={`cv-frame ${selectedId === s.id ? 'selected' : ''} ${ready ? '' : 'pending'}`} style={{ width: w, height: h }}>
-                  {ready ? <ScreenRender spec={s.spec} device={device} /> : <div className="cv-pending"><span>Not generated yet</span></div>}
+                <div className={`cv-frame ${selectedId === s.id ? 'selected' : ''} ${drawing ? 'drawing' : ''} ${elements.length || drawing ? '' : 'pending'}`}>
+                  {elements.length || drawing ? <ScreenRender screen={s} set={set} elements={elements} drawing={drawing} /> : <div className="cv-pending"><span>Not generated yet</span></div>}
                 </div>
               </div>
             )
           })}
         </div>
-        <div className="canvas-zoom" onPointerDown={(e) => e.stopPropagation()}>
-          <button aria-label="Zoom out" onClick={() => zoomAt(1 / 1.25)}>−</button>
-          <button aria-label="Fit all screens" onClick={fit}>Fit</button>
-          <button aria-label="Zoom in" onClick={() => zoomAt(1.25)}>+</button>
-          <span className="zoom-pct">{Math.round(view.z * 100)}%</span>
-        </div>
-      </div>
-    </section>
+      ))}
+    </PanZoom>
   )
 }
 
 /* ---------- One screen: preview, details and AI changes ---------- */
-function ScreenPanel({ screen, onClose, onUpdate }: { screen: GenScreen; onClose: () => void; onUpdate: (fn: (s: GenScreen) => GenScreen) => void }) {
+const CHANGE_IDEAS = ['Add a search bar', 'Add a map', 'Add a notice about working offline', 'Add a button called Export', 'Make it simpler']
+
+function ScreenPanel({ screen, set, onClose, onOpen, onSet, onRegenerate }: { screen: Screen; set: ScreenSet; onClose: () => void; onOpen: (id: string) => void; onSet: (s: ScreenSet) => void; onRegenerate: () => void }) {
   const { log, toast } = useStore()
-  const [device, setDevice] = useState<'phone' | 'desktop'>(screen.audience === 'Manager web' ? 'desktop' : 'phone')
+  const device = screen.device
+  const other = set.screens.find((s) => (screen.version_of ? s.id === screen.version_of : s.version_of === screen.id))
+  const versions = other?.elements.length ? [screen, other].sort((a) => (a.device === 'phone' ? -1 : 1)) : []
   const [prompt, setPrompt] = useState('')
-  const [proposal, setProposal] = useState<{ prompt: string; spec: ScreenSpec; changes: string[]; unknown: string[] } | null>(null)
-  const [thinking, setThinking] = useState(false)
+  const [proposal, setProposal] = useState<ChangeProposal | null>(null)
+  const [working, setWorking] = useState<'ask' | 'save' | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -382,57 +463,53 @@ function ScreenPanel({ screen, onClose, onUpdate }: { screen: GenScreen; onClose
   }, [onClose])
 
   async function ask(text: string) {
-    if (!text.trim()) return
-    setThinking(true)
-    await new Promise((r) => setTimeout(r, 600))
-    setProposal({ prompt: text.trim(), ...aiChange(screen.spec, text) })
-    setThinking(false)
+    if (!text.trim() || working) return
+    setWorking('ask'); setError(null); setProposal(null)
+    try { setProposal(await proposeChange(set.intake_id, screen.id, text)) } catch (e) { setError(errorText(e)) }
+    setWorking(null)
   }
 
-  function accept() {
-    if (!proposal) return
-    const r = screen.revision + 1
-    onUpdate((s) => ({ ...s, spec: proposal.spec, revision: r, status: 'Changed', history: [...s.history, { r, note: proposal.changes.join('; '), at: now(), spec: proposal.spec }] }))
-    log('Accepted AI screen change', `${screen.code} ${screen.name} R${r}: ${proposal.changes.join('; ')}`)
-    toast(`${screen.name} updated to R${r}.`, 'violet')
-    setProposal(null)
-    setPrompt('')
+  async function store(elements: El[], note: string, revision: number) {
+    setWorking('save'); setError(null)
+    try {
+      onSet(await saveRevision(set.intake_id, screen.id, elements, note, revision))
+      log('Changed screen', `${screen.code} ${screen.name} R${revision + 1}: ${note}`)
+      toast(`${screen.name} updated to R${revision + 1}.`, 'violet')
+      setProposal(null); setPrompt('')
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : errorText(e))
+    }
+    setWorking(null)
   }
 
-  function restore(r: number) {
-    const h = screen.history.find((x) => x.r === r)
-    if (!h) return
-    const next = screen.revision + 1
-    onUpdate((s) => ({ ...s, spec: h.spec, revision: next, status: 'Changed', history: [...s.history, { r: next, note: `Restored R${r}`, at: now(), spec: h.spec }] }))
-    log('Restored screen revision', `${screen.code} ${screen.name}: R${r} as R${next}`)
-  }
-
+  const changed = !!proposal?.changes.length
   return (
     <div className="panel-overlay" onClick={onClose}>
       <aside className="screen-panel" role="dialog" aria-label={`${screen.code} ${screen.name}`} onClick={(e) => e.stopPropagation()}>
         <header className="sp-head">
           <div>
-            <span className="code dark">{screen.code}</span> <strong className="sp-title">{screen.name}</strong> <Badge tone={STATUS_TONE[screen.status]}>{screen.status}</Badge>
-            <p className="muted small">R{screen.revision} · {screen.audience} · from {screen.source}</p>
+            <span className="code dark">{screen.code}</span> <strong className="sp-title">{screen.name}</strong> <StatusBadge screen={screen} run={null} />
+            <p className="muted small">R{screen.revision}{screen.purpose && ` · ${screen.purpose}`}</p>
           </div>
           <div className="row">
-            <div className="seg static" role="tablist" aria-label="Device">
-              <button role="tab" aria-selected={device === 'phone'} className={device === 'phone' ? 'on' : ''} onClick={() => setDevice('phone')}>Phone</button>
-              <button role="tab" aria-selected={device === 'desktop'} className={device === 'desktop' ? 'on' : ''} onClick={() => setDevice('desktop')}>Desktop</button>
-            </div>
+            {versions.length > 0 && (
+              <div className="seg static" role="tablist" aria-label="Device">
+                {versions.map((v) => <button key={v.id} role="tab" aria-selected={v.id === screen.id} className={v.id === screen.id ? 'on' : ''} onClick={() => onOpen(v.id)}>{DEVICE[v.device]}</button>)}
+              </div>
+            )}
             <button className="tool" aria-label="Close" onClick={onClose}>×</button>
           </div>
         </header>
 
         <div className="sp-body">
           <div className="sp-preview">
-            {proposal && proposal.changes.length ? (
+            {proposal && changed ? (
               <div className="before-after">
-                <div><span className="ba-label">Before, R{screen.revision}</span><div className={`ba-frame ${device}`}><ScreenRender spec={screen.spec} device={device} /></div></div>
-                <div><span className="ba-label violet">After, AI proposal</span><div className={`ba-frame ${device} proposed`}><ScreenRender spec={proposal.spec} device={device} /></div></div>
+                <div><span className="ba-label">Before, R{screen.revision}</span><div className={`ba-frame ${device}`}><ScreenRender screen={screen} set={set} /></div></div>
+                <div><span className="ba-label violet">After, AI proposal</span><div className={`ba-frame ${device} proposed`}><ScreenRender screen={screen} set={set} elements={proposal.elements} /></div></div>
               </div>
             ) : (
-              <div className={`big-frame ${device}`}><ScreenRender spec={screen.spec} device={device} /></div>
+              <div className={`big-frame ${device}`}><ScreenRender screen={screen} set={set} /></div>
             )}
           </div>
 
@@ -441,37 +518,33 @@ function ScreenPanel({ screen, onClose, onUpdate }: { screen: GenScreen; onClose
               <h3 className="ai-title"><Sparkle /> Change with AI</h3>
               <form onSubmit={(e) => { e.preventDefault(); ask(prompt) }}>
                 <label htmlFor="ai-change" className="sr-only">Describe the change</label>
-                <textarea id="ai-change" className="input" rows={3} placeholder="Describe the change, for example: add a search bar and make it blue" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+                <textarea id="ai-change" className="input" rows={3} maxLength={2000} placeholder="Describe the change, for example: add a filter by province" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
                 <div className="chips idea-chips">
-                  {CHANGE_IDEAS.map((c) => <button type="button" key={c} className="badge badge-violet chip" onClick={() => { setPrompt(c); ask(c) }}>{c}</button>)}
+                  {CHANGE_IDEAS.map((c) => <button type="button" key={c} className="badge badge-violet chip" onClick={() => setPrompt(c)}>{c}</button>)}
                 </div>
-                <button className="btn btn-ai btn-sm" type="submit" disabled={thinking || !prompt.trim()}>{thinking ? 'Working…' : 'Apply with AI'}</button>
+                <button className="btn btn-ai btn-sm" type="submit" disabled={!!working || !prompt.trim()}>{working === 'ask' ? 'Working…' : 'Apply with AI'}</button>
               </form>
+              {error && <p role="alert" className="small studio-error">{error}</p>}
               {proposal && (
                 <div className="proposal">
-                  {proposal.changes.length > 0 && (
-                    <>
-                      <p className="small"><strong>Proposed changes</strong></p>
-                      <ul className="small">{proposal.changes.map((c) => <li key={c}>{c}</li>)}</ul>
-                    </>
-                  )}
-                  {proposal.unknown.length > 0 && (
-                    <p className="small proposal-unknown">I could not apply: {proposal.unknown.map((u) => `"${u}"`).join(', ')}. Try add or remove a search bar, map, chart, list, button, field, tabs or notice; rename the title; or change the colour.</p>
-                  )}
+                  {changed && <><p className="small"><strong>Proposed changes</strong></p><ul className="small">{proposal.changes.map((c, i) => <li key={i}>{c}</li>)}</ul></>}
+                  {proposal.not_done && <p className="small proposal-unknown">Not done: {proposal.not_done}</p>}
                   <div className="row" style={{ gap: 8 }}>
-                    {proposal.changes.length > 0 && <button className="btn btn-ai btn-sm" onClick={accept}>Accept, make R{screen.revision + 1}</button>}
+                    {changed && <button className="btn btn-ai btn-sm" disabled={!!working} onClick={() => store(proposal.elements, proposal.changes.join(' '), proposal.revision)}>{working === 'save' ? 'Saving…' : `Accept, make R${proposal.revision + 1}`}</button>}
                     <button className="btn btn-ghost btn-sm" onClick={() => setProposal(null)}>Discard</button>
                   </div>
                 </div>
               )}
-              <p className="muted small">Sample AI rules until an AI model is connected. Nothing changes until you accept.</p>
+              <p className="muted small">Nothing changes until you accept.</p>
             </section>
 
             <section className="card sp-card">
-              <h3 className="card-title">On this screen</h3>
+              <h3 className="card-title">From the BRD</h3>
               <ul className="list-plain small">
-                {screen.spec.elements.map((e, i) => <li key={i} className="list-row"><span>{ELEMENT_NAME[e.t]}</span><span className="muted">{elementNote(e)}</span></li>)}
+                {([['Used by', screen.used_by], ['Actions', screen.actions], ['Data', screen.data], ['Requirements', screen.requirements], ['Goes to', screen.links.map((l) => set.screens.find((s) => s.id === l)?.name ?? l)]] as const)
+                  .filter(([, v]) => v.length).map(([k, v]) => <li key={k} className="list-row"><span className="muted">{k}</span><span>{v.join(', ')}</span></li>)}
               </ul>
+              <button className="btn btn-secondary btn-sm" disabled={!!working} onClick={onRegenerate}>Generate this screen again</button>
             </section>
 
             <section className="card sp-card">
@@ -479,8 +552,8 @@ function ScreenPanel({ screen, onClose, onUpdate }: { screen: GenScreen; onClose
               <ul className="list-plain small">
                 {[...screen.history].reverse().map((h) => (
                   <li key={h.r} className="list-row">
-                    <span><strong>R{h.r}</strong> {h.note}<br /><span className="muted">{h.at}</span></span>
-                    {h.r !== screen.revision && <button className="link-btn" onClick={() => restore(h.r)}>Restore</button>}
+                    <span><strong>R{h.r}</strong> {h.note}<br /><span className="muted">{timeText(h.at)}</span></span>
+                    {h.r !== screen.revision && <button className="link-btn" disabled={!!working} onClick={() => store(h.elements, `Restored R${h.r}`, screen.revision)}>Restore</button>}
                   </li>
                 ))}
               </ul>
@@ -490,20 +563,4 @@ function ScreenPanel({ screen, onClose, onUpdate }: { screen: GenScreen; onClose
       </aside>
     </div>
   )
-}
-
-const ELEMENT_NAME: Record<El['t'], string> = { header: 'Title', search: 'Search bar', stats: 'Key figures', list: 'List', form: 'Form', map: 'Map', chart: 'Chart', button: 'Main button', tabs: 'Bottom tabs', banner: 'Notice', detail: 'Details', voice: 'Voice entry' }
-function elementNote(e: El): string {
-  switch (e.t) {
-    case 'header': return e.title
-    case 'button': return e.label
-    case 'form': return `${e.fields.length} fields`
-    case 'list': return e.title
-    case 'chart': return e.title
-    case 'stats': return `${e.items.length} figures`
-    case 'tabs': return e.items.join(', ')
-    case 'banner': return e.text
-    case 'map': return `${e.pins} pins`
-    default: return ''
-  }
 }

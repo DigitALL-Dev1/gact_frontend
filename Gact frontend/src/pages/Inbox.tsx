@@ -1,99 +1,86 @@
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { AiPanel, Badge, Card, DataTable, PageHeader } from '../components/ui'
-import { RejectModal, SecondFactorModal } from '../components/Decision'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ANSWERS, listApprovals, mayApprove, tellApprovals, useWaitingApprovals, type Approval, type Approvals } from '../api/approvals'
+import { useNewer } from '../api/cache'
+import { Badge, Page, Panel } from '../components/ui'
 import { useStore } from '../state/store'
-import type { EvidenceRow } from '../data/mock'
+import { PlanDetail } from './approvals/PlanDetail'
+import { ReleaseDetail } from './approvals/ReleaseDetail'
+import { dayText, errorText } from './approvals/parts'
+import { usd } from './v3/PlanCharts'
+import '../styles/design.css'
 
-/** S02 Approval inbox: evidence for one digest, AI recommendation, one-click approval. */
+/** S04 Approvals (FR-INV-04, FR-REL-03): the plans and releases people sent to the CEO, in one place. Others see their own and the answers. */
 export default function Inbox() {
-  const { approvals, decideApproval, can, toast, user } = useStore()
-  const navigate = useNavigate()
-  const [selectedId, setSelectedId] = useState(approvals.find((a) => a.status === 'waiting')?.id ?? approvals[0].id)
-  const [twoFactor, setTwoFactor] = useState(false)
-  const [reject, setReject] = useState(false)
-  const item = approvals.find((a) => a.id === selectedId)!
-  const waiting = approvals.filter((a) => a.status === 'waiting')
-  const complete = item.evidence.every((e) => e.tone === 'green')
-  const canApprove = can('approve') && item.status === 'waiting' && complete
-  const approveLabel = item.kind === 'release' ? 'Approve and release by one click' : 'Approve'
+  const { can, modules } = useStore()
+  const ceo = can('approve')
+  const allowed = mayApprove(modules)
+  const [list, setList] = useState<Approvals | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [search, setSearch] = useSearchParams()
+  const [turn, setTurn] = useState(0)
+  const waiting = useWaitingApprovals(allowed)
+  const newer = useNewer()
+  const detail = useRef<HTMLDivElement>(null)
+  const jump = useRef(false)
 
+  useEffect(() => {
+    if (!allowed) return
+    let cancelled = false
+    listApprovals().then((l) => { if (!cancelled) { setList(l); setError(null) } }, (e) => { if (!cancelled) setError(errorText(e)) })
+    return () => { cancelled = true }
+  }, [allowed, waiting, turn, newer])
+
+  // The address keeps what is open, so it can be linked to: ?plan=… or ?release=…
+  const every = list ? [...list.waiting, ...list.answered] : []
+  const item = every.find((a) => a.intake_id === search.get(a.kind)) ?? every[0]
+  const same = (a: Approval) => a.kind === item?.kind && a.intake_id === item.intake_id
+
+  const pick = (a: Approval) => {
+    setSearch({ [a.kind]: a.intake_id }, { replace: true })
+    // On a small screen the content is below the list: go there, once it is loaded.
+    if (window.innerWidth >= 1024) return
+    if (same(a)) detail.current?.scrollIntoView()
+    else jump.current = true
+  }
+
+  const row = (a: Approval) => (
+    <button key={a.kind + a.intake_id} type="button" className={`select-card ${same(a) ? 'on' : ''}`} aria-pressed={same(a)} onClick={() => pick(a)}>
+      <h3>{a.product}</h3>
+      <p>{a.answer ? a.owner : a.by} · {a.what}{!a.answer && a.cap && ` · up to ${usd(a.cap)}`}</p>
+      <Badge tone={a.kind === 'plan' ? 'grey' : 'violet'}>{a.kind === 'plan' ? 'Plan' : 'Release'}</Badge>{' '}
+      {a.answer ? <Badge tone={ANSWERS[a.answer].tone}>{ANSWERS[a.answer].text}</Badge> : <Badge tone="blue">Waiting</Badge>}{' '}
+      <span className="muted small">{!a.answer && 'since '}{dayText(a.at)}</span>
+    </button>
+  )
+
+  const Detail = item?.kind === 'release' ? ReleaseDetail : PlanDetail
   return (
-    <>
-      <PageHeader crumbs={[{ label: 'Approval inbox' }]} title="Approval inbox" />
-      <div className="grid g-wide-right">
-        <Card title={`Waiting for you, ${waiting.length}`}>
-          <div role="listbox" aria-label="Decisions">
-            {approvals.map((a) => (
-              <button
-                key={a.id}
-                role="option"
-                aria-selected={a.id === selectedId}
-                className={`select-card ${a.id === selectedId ? 'on' : ''}`}
-                onClick={() => setSelectedId(a.id)}
-              >
-                <h3>{a.status === 'waiting' ? a.title : a.title.startsWith('Decided') ? a.title : `Decided: ${a.title}`}</h3>
-                <p>{a.status === 'waiting' ? a.subtitle : a.decidedNote ?? a.subtitle}</p>
-                {a.status === 'waiting' ? <Badge tone={a.dueTone}>{a.due}</Badge> : <Badge tone={a.status === 'approved' ? 'green' : 'red'}>{a.status === 'approved' ? 'Closed' : 'Rejected'}</Badge>}
-              </button>
-            ))}
+    <Page code="S04" title="Approvals" crumbs={[{ label: 'Approvals' }]}>
+      {error && <p role="alert" className="studio-error">{error}</p>}
+      {!allowed ? (
+        <Panel title="Nothing to approve here"><p>Your account does not work with plans or releases.</p></Panel>
+      ) : !list ? !error && <p className="muted late" role="status">Loading the approvals…</p> : !item ? (
+        <Panel title="Nothing here yet">
+          <p>{ceo ? 'When someone sends you a plan or a release, it shows here. You then approve it or ask for changes.' : 'Press Send to the CEO on the Plan and Go page or the Release record page. The answer shows here.'}</p>
+          {!ceo && <Link className="btn btn-primary" to="/invest">Go to Plan and Go</Link>}
+        </Panel>
+      ) : (
+        <div className="grid g-wide-right">
+          <div className="stack">
+            <Panel id="s04-waiting" title={ceo ? `Waiting for you, ${list.waiting.length}` : `Waiting for the CEO, ${list.waiting.length}`}>
+              {list.waiting.length ? list.waiting.map(row) : <p className="muted">Nothing is waiting.</p>}
+            </Panel>
+            {list.answered.length > 0 && <Panel id="s04-answered" title={`Answered, ${list.answered.length}`}>{list.answered.map(row)}</Panel>}
           </div>
-        </Card>
-
-        <Card>
-          <h2 className="card-title">{item.heading}</h2>
-          <p className="muted" style={{ margin: '6px 0 18px' }}>{item.detail}</p>
-          <DataTable<EvidenceRow>
-            caption="Evidence"
-            rows={item.evidence}
-            rowKey={(e) => e.item}
-            columns={[
-              { key: 'item', header: 'Evidence', primary: true, render: (e) => e.item },
-              { key: 'result', header: 'Result', render: (e) => <Badge tone={e.tone}>{e.result}</Badge> },
-              { key: 'source', header: 'Source', render: (e) => e.source },
-            ]}
-          />
-          <AiPanel title="AI recommendation" className="mt"><p>{item.recommendation}</p></AiPanel>
-
-          {item.status === 'waiting' ? (
-            <>
-              <p className="muted small mt">Approval needs a fresh second factor. Recorded with time and device.</p>
-              {!can('approve') && <p className="disabled-reason">Only the CEO can approve. You are signed in as {user.role}.</p>}
-              {can('approve') && !complete && <p className="disabled-reason">The record is incomplete, so approval is unavailable.</p>}
-              <div className="btn-row mt">
-                <button className="btn btn-primary" disabled={!canApprove} onClick={() => setTwoFactor(true)}>{approveLabel}</button>
-                <button className="btn btn-secondary" disabled={!can('approve')} onClick={() => setReject(true)}>Reject with reason</button>
-                {item.link && <Link to={item.link} className="btn btn-ghost">Open record</Link>}
-              </div>
-            </>
-          ) : (
-            <p className="mt"><Badge tone={item.status === 'approved' ? 'green' : 'red'}>{item.status === 'approved' ? 'Approved' : 'Rejected'}</Badge> <span className="muted">{item.decidedNote}</span></p>
-          )}
-        </Card>
-      </div>
-
-      <SecondFactorModal
-        open={twoFactor}
-        action={`Approve ${item.title}`}
-        onClose={() => setTwoFactor(false)}
-        onVerified={() => {
-          setTwoFactor(false)
-          decideApproval(item.id, 'approved', `Approved ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} by ${user.name}`)
-          toast(item.kind === 'release' ? 'Approved. Release started.' : 'Approved and recorded.')
-          if (item.kind === 'release') navigate('/release')
-          if (item.kind === 'plan') navigate('/invest')
-        }}
-      />
-      <RejectModal
-        open={reject}
-        returnGate={item.returnGate}
-        onClose={() => setReject(false)}
-        onReject={(reason) => {
-          setReject(false)
-          decideApproval(item.id, 'rejected', `Returned to ${item.returnGate}: ${reason}`)
-          toast(`Rejected and returned to ${item.returnGate}.`, 'red')
-        }}
-      />
-    </>
+          <div ref={detail} className="ap-detail">
+            {/* A new key loads it afresh when it was sent again or answered meanwhile. */}
+            <Detail key={`${item.kind} ${item.intake_id} ${item.at}`} intakeId={item.intake_id} owner={item.owner} ceo={ceo}
+              onReady={() => { if (jump.current) { jump.current = false; detail.current?.scrollIntoView() } }}
+              onChanged={() => { setSearch({ [item.kind]: item.intake_id }, { replace: true }); tellApprovals(); setTurn((t) => t + 1) }} />
+          </div>
+        </div>
+      )}
+    </Page>
   )
 }

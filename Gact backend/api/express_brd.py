@@ -11,28 +11,23 @@ Configure with ANTHROPIC_API_KEY (required) and ANTHROPIC_MODEL (optional, defau
 """
 import json
 import logging
-import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-import anthropic
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from api.gact_auth import require_module
-from api.gact_intake import MODULE, _get_owned
+from api import claude_client
+from api.gact_intake import MODULE, _get_owned, project_access
 from api.gact_db import db
 from api.gact_intake import _db
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-DEFAULT_MODEL = "claude-opus-5-5"
+WHO = "The BRD writer"
 MODEL_EFFORT = "medium"
-MODEL_TIMEOUT_SECONDS = 300
-# If Claude declines a request, the API re-runs it on a fallback model it picks by refusal category.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 # The JSON shapes Claude must answer in (structured outputs); the Pydantic models still check the limits.
 OUTLINE_JSON_SCHEMA = {
@@ -70,14 +65,37 @@ DOCUMENT_JSON_SCHEMA = {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "kind": {"type": "string", "enum": ["paragraph", "bullets", "subheading", "table"]},
+                                "kind": {"type": "string", "enum": ["paragraph", "bullets", "subheading", "table", "flow"]},
                                 "text": {"type": "string"},
                                 "items": _STRINGS,
                                 "caption": {"type": "string"},
                                 "columns": _STRINGS,
                                 "rows": {"type": "array", "items": _STRINGS},
+                                "nodes": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": {"type": "string"},
+                                            "label": {"type": "string"},
+                                            "type": {"type": "string", "enum": ["start", "step", "decision", "end"]},
+                                            "actor": {"type": "string"},
+                                        },
+                                        "required": ["id", "label", "type", "actor"],
+                                        "additionalProperties": False,
+                                    },
+                                },
+                                "edges": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}},
+                                        "required": ["from", "to", "label"],
+                                        "additionalProperties": False,
+                                    },
+                                },
                             },
-                            "required": ["kind", "text", "items", "caption", "columns", "rows"],
+                            "required": ["kind", "text", "items", "caption", "columns", "rows", "nodes", "edges"],
                             "additionalProperties": False,
                         },
                     },
@@ -91,13 +109,12 @@ DOCUMENT_JSON_SCHEMA = {
     "additionalProperties": False,
 }
 
-_client: Optional[anthropic.AsyncAnthropic] = None
-
-access = require_module(MODULE)
+access = project_access(MODULE)
 
 # One saved BRD per account and intake.
 brds = db["brds"]
-BRD_HTML_MAX = 200_000
+# Room for flow diagrams, which are kept in the HTML as SVG images.
+BRD_HTML_MAX = 1_500_000
 
 INTAKE_FIELDS = (
     "problem", "named_user", "business_owner", "gcom_objective",
@@ -118,21 +135,41 @@ class BrdOutline(BaseModel):
     sections: list[BrdSection] = Field(min_length=1, max_length=20)
 
 
+class FlowNode(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=120)
+    type: Literal["start", "step", "decision", "end"] = "step"
+    actor: str = Field(default="", max_length=80)
+
+
+class FlowEdge(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    source: str = Field(alias="from", max_length=40)
+    to: str = Field(max_length=40)
+    label: str = Field(default="", max_length=60)
+
+
 class BrdBlock(BaseModel):
     """One piece of a BRD section, in reading order. Fields a kind does not use are empty."""
-    kind: Literal["paragraph", "bullets", "subheading", "table"]
+    kind: Literal["paragraph", "bullets", "subheading", "table", "flow"]
     text: str = Field(default="", max_length=4000)
     items: list[str] = Field(default_factory=list, max_length=40)
     caption: str = Field(default="", max_length=200)
     columns: list[str] = Field(default_factory=list, max_length=8)
     rows: list[list[str]] = Field(default_factory=list, max_length=80)
+    nodes: list[FlowNode] = Field(default_factory=list, max_length=30)
+    edges: list[FlowEdge] = Field(default_factory=list, max_length=60)
 
     @model_validator(mode="after")
-    def _even_rows(self) -> "BrdBlock":
+    def _tidy(self) -> "BrdBlock":
         # Every row gets exactly one cell per column, so the table always renders whole.
         if self.kind == "table" and self.columns:
             n = len(self.columns)
             self.rows = [(r + [""] * n)[:n] for r in self.rows if any(c.strip() for c in r)]
+        # A flow keeps only links between steps it has, so the diagram always draws.
+        if self.kind == "flow":
+            ids = {n.id for n in self.nodes}
+            self.edges = [e for e in self.edges if e.source in ids and e.to in ids]
         return self
 
 
@@ -177,74 +214,12 @@ def _intake_data(doc: dict) -> dict[str, Any]:
 
 
 def _model() -> str:
-    return os.getenv("ANTHROPIC_MODEL") or DEFAULT_MODEL
-
-
-def _get_client() -> anthropic.AsyncAnthropic:
-    global _client
-    if _client is None:
-        if not os.getenv("ANTHROPIC_API_KEY"):
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The BRD writer is not configured. Ask your administrator to set ANTHROPIC_API_KEY.")
-        # The SDK retries rate limits, overloads and server errors itself (max_retries).
-        _client = anthropic.AsyncAnthropic(timeout=MODEL_TIMEOUT_SECONDS, max_retries=2)
-    return _client
-
-
-def _model_error(exc: anthropic.APIError) -> HTTPException:
-    """A message the person can act on, without exposing provider details."""
-    if isinstance(exc, anthropic.APIConnectionError):  # also covers timeouts
-        message = "The BRD writer could not be reached. Please try again."
-    elif isinstance(exc, anthropic.PaymentRequiredError):
-        message = "The AI account has no credits left. Ask your administrator to add credits, then try again."
-    elif isinstance(exc, anthropic.AuthenticationError):
-        message = "The AI key is not valid. Ask your administrator to check ANTHROPIC_API_KEY."
-    elif isinstance(exc, anthropic.PermissionDeniedError):
-        message = "The AI key is not allowed to use this model. Ask your administrator to check ANTHROPIC_API_KEY."
-    elif isinstance(exc, anthropic.NotFoundError):
-        message = "The AI model is not available. Ask your administrator to check ANTHROPIC_MODEL."
-    elif isinstance(exc, anthropic.RateLimitError):
-        message = "The AI is busy right now. Wait a minute and try again."
-    elif isinstance(exc, anthropic.OverloadedError):
-        message = "The AI service is overloaded right now. Please try again in a few minutes."
-    elif isinstance(exc, anthropic.InternalServerError):
-        message = "The AI service is having problems. Please try again in a few minutes."
-    else:
-        message = "The BRD writer returned an error. Please try again."
-    status_code = getattr(exc, "status_code", None)
-    logger.error("gact.brd.model_error: %s status=%s type=%s request_id=%s", type(exc).__name__, status_code,
-                 getattr(exc, "type", None), getattr(exc, "request_id", None))
-    return HTTPException(status.HTTP_502_BAD_GATEWAY, message)
+    return claude_client.default_model()
 
 
 async def _ask_model(system: str, user_text: str, schema: dict, max_tokens: int = 16000) -> str:
     """Asks Claude for a JSON answer in the BRD shape and returns its text."""
-    client = _get_client()
-    try:
-        # Streamed so long answers do not hit HTTP timeouts; the SDK builds the whole message.
-        async with client.beta.messages.stream(
-            model=_model(),
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user_text}],
-            output_config={"effort": MODEL_EFFORT, "format": {"type": "json_schema", "schema": schema}},
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-        ) as stream:
-            message = await stream.get_final_message()
-    except anthropic.APIError as exc:
-        raise _model_error(exc) from exc
-
-    if message.stop_reason == "refusal":
-        category = getattr(getattr(message, "stop_details", None), "category", None)
-        logger.warning("gact.brd.model_refused: category=%s", category)
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The BRD writer declined this request. Check the intake text and try again.")
-    if message.stop_reason == "max_tokens":
-        logger.error("gact.brd.model_truncated: max_tokens=%s", max_tokens)
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The BRD was too long to finish in one go. Try fewer or shorter sections.")
-    text = "".join(block.text for block in message.content if block.type == "text")
-    if not text.strip():
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The BRD writer returned an empty answer. Please try again.")
-    return text
+    return await claude_client.ask_json(system, user_text, schema, who=WHO, model=_model(), effort=MODEL_EFFORT, max_tokens=max_tokens)
 
 
 def _parse_outline(text: str, model: type[BaseModel] = BrdOutline) -> Any:
@@ -258,12 +233,30 @@ def _parse_outline(text: str, model: type[BaseModel] = BrdOutline) -> Any:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The BRD writer's answer could not be read. Please try again.") from exc
 
 
+FLOW_SECTION = "User flow and system design"
+
+
+def _with_flow_section(outline: BrdOutline) -> BrdOutline:
+    """Screens are designed from the flow and system design section, so every BRD has one."""
+    if any(re.search(r"flow|system design", s.heading, re.I) for s in outline.sections):
+        return outline
+    sections = list(outline.sections)
+    section = BrdSection(heading=FLOW_SECTION, content="Main user flow diagram, flow steps, screens needed, roles, data and system components.")
+    # After the business requirements when there are some, otherwise before the last section.
+    idx = next((i + 1 for i, s in enumerate(sections) if re.search(r"requirement", s.heading, re.I)), max(len(sections) - 1, 1))
+    sections.insert(idx, section)
+    return BrdOutline(title=outline.title, sections=sections[:20])
+
+
 OUTLINE_SYSTEM = (
-    "You are a business analyst at GREEN Digital writing a Business Requirements Document (BRD) outline "
+    "You are a business analyst at GREEN DigitALL writing a Business Requirements Document (BRD) outline "
     "for the GACT short track. Use only the intake facts given. Do not invent figures, names or dates. "
     'Reply with only a JSON object: {"title": string, "sections": [{"heading": string, "content": string}]}. '
-    "Use 6 to 10 sections, such as Problem statement, Business objectives, Named users, Scope, "
-    "Assumptions, Risks, Success measures. Each content is one short paragraph."
+    "Use 7 to 11 sections, such as Problem statement, Business objectives, Stakeholders and named users, Scope, "
+    "Business requirements, User flow and system design, Assumptions and constraints, Risks, Success measures, Open items. "
+    f"Always include a section headed exactly '{FLOW_SECTION}', placed after the business requirements: it covers the main "
+    "user flow, the screens needed, roles, data and system components, and the screens are designed from it. "
+    "Each content is one short paragraph."
 )
 
 DOCUMENT_SYSTEM = (
@@ -291,7 +284,22 @@ DOCUMENT_SYSTEM = (
     "- Success measures: Measure, Baseline, Target, By when.\n"
     "- Costs or caps, if the intake gives them: Item, Amount, Basis.\n\n"
     "summary is one paragraph for the top of the document: what the BRD is, the problem and product it covers, "
-    "who owns it, and that it is a draft for review and approval."
+    "who owns it, and that it is a draft for review and approval.\n\n"
+    f"The section '{FLOW_SECTION}' is required; screens are generated from it, so make it complete and consistent:\n"
+    "1. subheading 'Main user flow', a short paragraph, then a flow block: caption (for example 'Main user flow'), "
+    "nodes and edges. 6 to 16 nodes: exactly one start and at least one end; steps are short verb phrases "
+    "('Record inspection', 'Submit report'); decisions are questions ('Report complete?') with edges labelled Yes and No; "
+    "every node has its actor (the role doing it, or 'System'); node ids are short (n1, n2...); every node is reachable. "
+    "Add a second flow only if the intake clearly has a separate review, approval or back-office journey.\n"
+    "2. A table 'Flow steps': Step, Actor, What happens, Screen. One row per step or decision, in flow order; "
+    "Screen names the screen where it happens, or 'None (system)'.\n"
+    "3. subheading 'Screens', then a table 'Screens needed': Screen, Purpose, Used by, Main actions, Data shown. "
+    "Every screen named in Flow steps appears here with the same name; include sign in and a home screen.\n"
+    "4. subheading 'Roles and permissions', then a table: Role, Can, Cannot.\n"
+    "5. subheading 'Data', then a table 'Data entities': Entity, Key fields, Created by, Kept for.\n"
+    "6. subheading 'System components and integrations', then a table: Component, Responsibility, Interfaces. "
+    "Write 'To be confirmed' where the intake does not say.\n"
+    "For blocks that are not flows, leave nodes and edges empty; for flows, leave columns and rows empty."
 )
 
 
@@ -318,6 +326,7 @@ async def generate_outline(intake_id: str, acc: dict = Depends(access)):
 @router.post("/{intake_id}/document", response_model=DocumentOut, summary="The AI writes the full BRD from the approved outline")
 async def generate_document(intake_id: str, outline: BrdOutline, acc: dict = Depends(access)):
     doc = await _get_owned(acc, intake_id)
+    outline = _with_flow_section(outline)
     prompt = (
         f"Intake facts:\n{_intake_brief(_intake_data(doc))}\n\n"
         f"Approved outline:\n{outline.model_dump_json(indent=2)}"

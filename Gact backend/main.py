@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -5,9 +6,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from api.auth import router as auth_router
 from api.gact_auth import router as gact_auth_router
-from api.gact_db import init_gact_db
+from api.gact_db import init_gact_db, keep_ready
 from api.gact_intake import router as gact_intake_router
+from api import gcom_outside
+from api.gcom_mail import init_mail, router as gcom_mail_router, watch_outside
+from api.approvals import router as approvals_router
+from api.express_architecture import router as express_architecture_router
 from api.express_brd import router as express_brd_router
+from api.express_build import router as express_build_router
+from api.express_plan import router as express_plan_router
+from api.express_prd import router as express_prd_router
+from api.express_release import router as express_release_router
+from api.express_screens import router as express_screens_router
+from api.express_tests import router as express_tests_router
+from api.express_value import router as express_value_router
 
 from pathlib import Path
 
@@ -15,7 +27,14 @@ from pathlib import Path
 async def lifespan(_app: FastAPI):
     # GACT accounts: create indexes, and seed demo accounts when GACT_SEED_DEMO is on.
     await init_gact_db()
+    await init_mail()
+    # Email from people outside GACT, only when the shared mailbox is set up.
+    watcher = asyncio.create_task(watch_outside()) if gcom_outside.ready() else None
+    ready = asyncio.create_task(keep_ready())
     yield
+    ready.cancel()
+    if watcher:
+        watcher.cancel()
 
 
 app = FastAPI(title="GACT API", lifespan=lifespan)
@@ -41,6 +60,16 @@ app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(gact_auth_router, prefix="/api/gact/auth", tags=["GACT sign-in"])
 app.include_router(gact_intake_router, prefix="/api/gact/intakes", tags=["GACT intake"])
 app.include_router(express_brd_router, prefix="/api/gact/brd", tags=["Express BRD"])
+app.include_router(express_screens_router, prefix="/api/gact/screens", tags=["Express screens"])
+app.include_router(express_prd_router, prefix="/api/gact/prd", tags=["Express PRD"])
+app.include_router(express_architecture_router, prefix="/api/gact/architecture", tags=["Express architecture"])
+app.include_router(express_plan_router, prefix="/api/gact/plan", tags=["Express plan"])
+app.include_router(approvals_router, prefix="/api/gact/approvals", tags=["Approvals"])
+app.include_router(express_build_router, prefix="/api/gact/build", tags=["Express build board"])
+app.include_router(express_tests_router, prefix="/api/gact/tests", tags=["Express test centre"])
+app.include_router(express_release_router, prefix="/api/gact/release", tags=["Express release"])
+app.include_router(express_value_router, prefix="/api/gact/value", tags=["Express operate and value"])
+app.include_router(gcom_mail_router, prefix="/api/gact/mail", tags=["GCOM inbox"])
 
 @app.get("/")
 async def root():

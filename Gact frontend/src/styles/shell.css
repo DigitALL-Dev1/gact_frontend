@@ -370,6 +370,8 @@ body.picking main * { cursor: crosshair !important; }
 .google-box { min-height: 44px; display: flex; justify-content: center; }
 
 /* Express journey bar */
+.project-picker { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.project-picker select { flex: 0 1 560px; min-width: 0; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; }
 .journey { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .journey-steps { display: flex; flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; overflow-x: auto; scrollbar-width: thin; }
 .journey-steps li { display: flex; align-items: center; flex-shrink: 0; }
@@ -385,3 +387,11 @@ body.picking main * { cursor: crosshair !important; }
 .journey-next { flex-shrink: 0; }
 @media (max-width: 1279px) { .journey-steps li:not(.now) .j-label { display: none; } }
 @media (max-width: 767px) { .journey { flex-wrap: wrap; } .journey-next { width: 100%; } }
+
+/* Build monitor: whether the CEO's Go has opened building. */
+.plan-gate { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--amber-bg, var(--surface-2)); color: var(--text); }
+.plan-gate.open { background: var(--green-bg); }
+
+/* Unread email, on the closed menu. */
+.mg-icon { position: relative; }
+.mg-dot { position: absolute; top: -4px; right: -5px; width: 10px; height: 10px; border-radius: 50%; background: #c9252d; border: 2px solid var(--surface); }

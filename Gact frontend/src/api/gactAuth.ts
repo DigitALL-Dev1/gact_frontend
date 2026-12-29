@@ -1,5 +1,6 @@
 // Client for the GACT sign-in API (Gact backend/api/gact_auth.py).
 // Base URL comes from VITE_API_URL; the backend runs on port 8001 by default.
+import { forgetAll, viaCache } from './cache'
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://127.0.0.1:8001'
 export const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || ''
@@ -42,28 +43,39 @@ export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message) }
 }
 
-/** Calls any GACT API path (for example /api/gact/intakes) and turns errors into ApiError. */
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** The error in a failed response, with the server's message when it gave one. */
+export async function responseError(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => null)
+  const detail = body?.detail
+  const message = typeof detail === 'string' ? detail
+    : typeof detail?.message === 'string' ? detail.message
+    : Array.isArray(detail) ? 'Check the details you entered and try again.'
+    : 'Something went wrong. Please try again.'
+  return new ApiError(message, res.status)
+}
+
+/** Calls any GACT API path and returns the raw response, for streams; errors become ApiError. */
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response
   try {
     res = await fetch(`${API_URL}${path}`, {
       ...init,
       headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
     })
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
     throw new ApiError('Cannot reach the GACT server. Check your connection and try again.', 0)
   }
-  if (res.status === 204) return undefined as T
-  const body = await res.json().catch(() => null)
-  if (!res.ok) {
-    const detail = body?.detail
-    const message = typeof detail === 'string' ? detail
-      : typeof detail?.message === 'string' ? detail.message
-      : Array.isArray(detail) ? 'Check the details you entered and try again.'
-      : 'Something went wrong. Please try again.'
-    throw new ApiError(message, res.status)
-  }
-  return body as T
+  if (!res.ok) throw await responseError(res)
+  return res
+}
+
+/** Calls any GACT API path (for example /api/gact/intakes) and turns errors into ApiError. Data that was read before may come from memory (cache.ts). */
+export function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return viaCache(init.method ?? 'GET', path, async () => {
+    const res = await apiFetch(path, init)
+    return (res.status === 204 ? undefined : await res.json().catch(() => null)) as T
+  })
 }
 
 const call = <T,>(path: string, init: RequestInit = {}) => apiRequest<T>(`/api/gact/auth${path}`, init)
@@ -97,6 +109,7 @@ interface Stored { token: string; account: Account; expiresAt: number }
 export function saveSession(s: Session): Stored {
   const stored = { token: s.access_token, account: s.account, expiresAt: Date.now() + s.expires_in * 1000 }
   sessionStorage.setItem(KEY, JSON.stringify(stored))
+  forgetAll()
   return stored
 }
 export function loadSession(): Stored | null {
@@ -105,4 +118,4 @@ export function loadSession(): Stored | null {
     return s && s.expiresAt > Date.now() ? s : null
   } catch { return null }
 }
-export function clearSession() { sessionStorage.removeItem(KEY) }
+export function clearSession() { sessionStorage.removeItem(KEY); forgetAll() }

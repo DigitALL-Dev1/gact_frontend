@@ -4,12 +4,13 @@ import { BarChart, Card, DataTable, PageHeader, Stat, Badge } from '../component
 import { GisMap } from '../components/LazyMap'
 import { healthTone, projects, valueAgainstBrd, type Project } from '../data/mock'
 import { useStore } from '../state/store'
+import { mayApprove, useWaitingApprovals } from '../api/approvals'
 
 /** S01 Portfolio: health, decisions, AI spend, project map and value against BRD. */
 export default function Portfolio() {
   const navigate = useNavigate()
-  const { approvals, can } = useStore()
-  const waiting = approvals.filter((a) => a.status === 'waiting').length
+  const { can, account, modules } = useStore()
+  const waiting = useWaitingApprovals(!!account && mayApprove(modules))
   const live = projects.filter((p) => p.live)
   const building = projects.filter((p) => ['G4', 'G5'].some((g) => p.gate.startsWith(g)))
   const behind = building.filter((p) => p.health !== 'On track').length
@@ -29,7 +30,7 @@ export default function Portfolio() {
       <div className="grid g-4 keep-2">
         <Stat label="Live systems" value={live.length} badge="All healthy" tone="green" to="/operate" />
         <Stat label="Builds in progress" value={building.length + 1} badge={`${behind} behind plan`} tone="amber" to="/build" />
-        <Stat label="Decisions waiting" value={waiting} badge={waiting ? 'Oldest 3 hours' : 'None waiting'} tone="blue" to="/inbox" />
+        <Stat label="Waiting for the CEO" value={waiting} badge={waiting ? 'Open Approvals' : 'None waiting'} tone="blue" to="/inbox" />
         {can('seeCosts') && <Stat label="AI spend, December" value="USD 212" badge="53 per cent of cap" tone="green" to="/cost-ledger" />}
       </div>
 

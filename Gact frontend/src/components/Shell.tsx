@@ -1,9 +1,13 @@
+import { mayApprove, useWaitingApprovals } from '../api/approvals'
+import { useUnreadMail } from '../api/gcomMail'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useStore, type Density, type Theme } from '../state/store'
 import { alerts, people, projects, tickets as seedTickets } from '../data/mock'
 import { EXPRESS_CODES, EXPRESS_MENU, EXPRESS_PATH, GROUPS, SCREENS, aiActions, expressStepIndex, screenByCode, screenByPath, whatYouCanDo, type Screen } from '../data/screens'
+import { ProjectPicker } from './ProjectPicker'
 import { usePageActions } from '../state/shellBus'
+import { askBeforeLeaving } from '../state/unsaved'
 import { Sparkle } from './ui'
 
 /* ---------- Icons (simple line icons, one per menu group) ---------- */
@@ -56,16 +60,17 @@ function useCurrentScreen(): Screen | undefined {
 
 /* ---------- Left menu: 72 px icon rail, expands to 292 px, Keep menu open pins it ---------- */
 function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: () => void }) {
-  const { track, can, approvals, modules } = useStore()
+  const { track, can, modules, account } = useStore()
+  const unread = useUnreadMail(!!account && !!modules?.includes('GCOM'))
   const current = useCurrentScreen()
   const { pathname, search } = useLocation()
-  const waiting = approvals.filter((a) => a.status === 'waiting').length
+  const waiting = useWaitingApprovals(!!account && mayApprove(modules))
   const stepNow = track === 'Express' ? expressStepIndex(pathname, search) : -1
 
   interface Item { key: string; screen: Screen; label: string; path: string; on: boolean }
   const groups = useMemo(() => {
     // Each account opens only its own modules (menu groups), as set by the backend.
-    const visible = (s: Screen) => !(s.code === 'S47' && !can('seeCosts')) && (!modules || modules.includes(s.group))
+    const visible = (s: Screen) => !(s.code === 'S47' && !can('seeCosts')) && !(s.code === 'S04' && !mayApprove(modules)) && (!modules || modules.includes(s.group))
     const list: { group: string; items: Item[] }[] = track === 'Express'
       ? EXPRESS_MENU.map((g) => ({
           group: g.group,
@@ -100,7 +105,8 @@ function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: 
               title={expanded ? undefined : group}
               onClick={() => (expanded ? setOpen({ ...open, [group]: !isOpen(group) }) : undefined)}
             >
-              <span className="mg-icon"><Icon name={group} /></span>
+              <span className="mg-icon"><Icon name={group} />{unread > 0 && !(expanded && isOpen(group)) && items.some((x) => x.screen.code === 'S49') && <span className="mg-dot" title={`${unread} unread`} />}
+                {can('approve') && waiting > 0 && !(expanded && isOpen(group)) && items.some((x) => x.screen.code === 'S04') && <span className="mg-dot" title={`${waiting} waiting for you`} />}</span>
               {expanded && (
                 <>
                   <span className="mg-label">{group}</span>
@@ -115,7 +121,8 @@ function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: 
                   <Link key={x.key} to={x.path} className={`mi ${x.on ? 'on' : ''}`} aria-current={x.on ? 'page' : undefined} onClick={onNavigate}>
                     <span className="code">{x.screen.code}</span>
                     <span className="mi-label">{x.label}</span>
-                    {x.screen.code === 'S04' && waiting > 0 && <span className="nav-count">{waiting}</span>}
+                    {x.screen.code === 'S49' && unread > 0 && <span className="nav-count" aria-label={`${unread} unread`}>{unread}</span>}
+                    {x.screen.code === 'S04' && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting`}>{waiting}</span>}
                   </Link>
                 ))}
               </div>
@@ -140,6 +147,8 @@ function ExpressJourney() {
   if (at < 0) return null
   const next = EXPRESS_PATH[at + 1]
   return (
+    <>
+    <ProjectPicker />
     <nav className="journey" aria-label="Express path">
       <ol className="journey-steps">
         {EXPRESS_PATH.map((st, i) => (
@@ -153,6 +162,7 @@ function ExpressJourney() {
       </ol>
       {next && <button className="btn btn-primary btn-sm journey-next" onClick={() => navigate(next.path)}>Next: {next.label} →</button>}
     </nav>
+    </>
   )
 }
 
@@ -181,7 +191,7 @@ function UserBox({ expanded }: { expanded: boolean }) {
               {p.name} <span className="muted">· {p.role}</span>
             </button>
           ))}
-          <button role="menuitem" onClick={() => { signOut(); navigate('/signin') }}>Sign out</button>
+          <button role="menuitem" onClick={() => { setOpen(false); askBeforeLeaving(() => { signOut(); navigate('/signin') }) }}>Sign out</button>
         </div>
       )}
     </div>
@@ -675,13 +685,13 @@ function ModuleGuard({ screen, children }: { screen: Screen | undefined; childre
 /* ---------- Shell ---------- */
 const TABS = [
   { to: '/', label: 'Home' },
-  { to: '/inbox', label: 'Inbox' },
+  { to: '/gcom/inbox', label: 'Inbox' },
   { to: '/programmes', label: 'Projects' },
   { to: '/gcom/ping', label: 'Ping' },
 ]
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { display, setDisplay, toasts } = useStore()
+  const { display, setDisplay, toasts, modules } = useStore()
   const screen = useCurrentScreen()
   const { pathname } = useLocation()
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -789,7 +799,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
       {display.bottomTabs && (
         <nav className="bottom-tabs" aria-label="Tabs">
-          {TABS.map((t) => <NavLink key={t.to} to={t.to} end={t.to === '/'} className="tab"><span className="tab-dot" />{t.label}</NavLink>)}
+          {TABS.map((t) => <NavLink key={t.to} to={t.to === '/gcom/inbox' && modules && !modules.includes('GCOM') ? '/inbox' : t.to} end={t.to === '/'} className="tab"><span className="tab-dot" />{t.label}</NavLink>)}
           <button className={`tab ${drawer ? 'active' : ''}`} onClick={() => setDrawer(true)}><span className="tab-dot" />More</button>
         </nav>
       )}

@@ -279,7 +279,7 @@ p { margin: 0; line-height: 1.55; }
 .disabled-reason { color: var(--amber-fg); font-size: 14px; }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+.table-wrap { position: relative; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 16px; }
 .data-table th {
   text-align: left; font-weight: 600; color: var(--muted); font-size: 15px;
@@ -297,6 +297,7 @@ p { margin: 0; line-height: 1.55; }
 .ai-body { display: flex; flex-direction: column; gap: 6px; }
 .ai-actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .sparkle { color: var(--violet); flex-shrink: 0; }
+.btn-ai .sparkle { color: inherit; }
 
 /* Charts */
 .bar-chart { display: flex; align-items: stretch; gap: 18px; margin: 0; padding-top: 10px; }
@@ -583,3 +584,7 @@ select.input { appearance: auto; }
   .meter { grid-template-columns: 64px 1fr 84px; }
   .code-view { font-size: 12px; }
 }
+
+/* A loading text shows only when it takes a moment, so data that is there already does not flash. */
+.late { animation: late 0s .2s both; }
+@keyframes late { from { visibility: hidden; } to { visibility: visible; } }

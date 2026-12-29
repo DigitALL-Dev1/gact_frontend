@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 # MongoDB Configuration
 MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
 DATABASE_NAME = os.getenv("DATABASE_NAME", "ginfina")
-client = AsyncIOMotorClient(MONGODB_URL, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000, socketTimeoutMS=5000)
+# connectTimeoutMS is also how long pymongo waits for the Atlas address (mongodb+srv DNS) lookup at
+# startup; 5 seconds made the server fail to start on slow DNS, so allow 20.
+client = AsyncIOMotorClient(MONGODB_URL, serverSelectionTimeoutMS=15000, connectTimeoutMS=20000, socketTimeoutMS=10000)
 db = client[DATABASE_NAME]
 users_collection = db["users"]
 
@@ -35,8 +37,10 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USERNAME = os.getenv("SMTP_USERNAME")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USERNAME or "noreply@gx1.com")
-SMTP_TIMEOUT_SECONDS = float(os.getenv("SMTP_TIMEOUT_SECONDS", "15"))
-EMAIL_DELIVERY_DEADLINE_SECONDS = 18
+# The timeout applies to each address of the mail server (Gmail has an IPv6 and an IPv4 one). The deadline leaves
+# room for the first address to hang and the second to do the whole delivery.
+SMTP_TIMEOUT_SECONDS = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+EMAIL_DELIVERY_DEADLINE_SECONDS = 35
 AUTH_DATABASE_DEADLINE_SECONDS = 5
 
 

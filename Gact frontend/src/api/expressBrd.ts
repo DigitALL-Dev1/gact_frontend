@@ -1,6 +1,7 @@
 // Client for the Express (short track) BRD API (Gact backend/api/express_brd.py).
 // Every call sends the signed-in session's token; the server only reads intakes that belong to that account.
 import { ApiError, apiRequest, loadSession } from './gactAuth'
+import { setOthersProjects } from './cache'
 
 /** An intake as the intake API returns it (api/gact_intake.py). */
 export interface ExpressIntake {
@@ -14,6 +15,8 @@ export interface ExpressIntake {
   research_cap_usd: number | null
   created_at: string
   updated_at: string
+  /** Whose project it is, when it is not your own (the CEO sees every project). */
+  owner?: string
 }
 
 export interface BrdSection { heading: string; content: string }
@@ -21,13 +24,19 @@ export interface BrdSection { heading: string; content: string }
 export interface BrdOutline { title: string; sections: BrdSection[] }
 
 /** One piece of a BRD section, in reading order; fields a kind does not use are empty. */
+export interface FlowNode { id: string; label: string; type: 'start' | 'step' | 'decision' | 'end'; actor: string }
+export interface FlowEdge { from: string; to: string; label: string }
+
 export interface BrdBlock {
-  kind: 'paragraph' | 'bullets' | 'subheading' | 'table'
+  kind: 'paragraph' | 'bullets' | 'subheading' | 'table' | 'flow'
   text: string
   items: string[]
   caption: string
   columns: string[]
   rows: string[][]
+  /** For a flow: the steps and the links between them, drawn as a diagram. */
+  nodes: FlowNode[]
+  edges: FlowEdge[]
 }
 
 export interface BrdDocSection { heading: string; blocks: BrdBlock[] }
@@ -61,9 +70,10 @@ function authed<T>(path: string, init: RequestInit = {}): Promise<T> {
   return apiRequest<T>(path, { ...init, headers: { Authorization: `Bearer ${session.token}`, ...(init.headers ?? {}) } })
 }
 
-/** The signed-in person's intakes in Prove and define, newest first (the BRD page uses the newest). */
+/** The signed-in person's intakes in Prove and define, newest first; for the CEO, everyone's. */
 export async function listExpressIntakes(): Promise<ExpressIntake[]> {
-  const { items } = await authed<{ items: ExpressIntake[] }>('/api/gact/intakes')
+  const { items } = await authed<{ items: ExpressIntake[] }>('/api/gact/intakes?limit=200')
+  setOthersProjects(items.filter((p) => p.owner).map((p) => p.id))
   return items
 }
 

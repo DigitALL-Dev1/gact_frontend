@@ -234,43 +234,6 @@ export const boardMeasures = [
   { measure: 'Systems with value report', target: '100 per cent', actual: '1 of 4' },
 ]
 
-export interface Email {
-  id: string; from: string; subject: string; project: string | null; proposed?: string; when: string; box: 'Inbox' | 'Sent' | 'Drafts'
-  summary: string; actions: { text: string; owner: string }[]; draft: string
-}
-export const emails: Email[] = [
-  {
-    id: 'e1', from: 'Zain Israr', subject: 'GACT flow for confirmation', project: 'GACT 2.0', when: 'Wed 16 Dec, 18:29', box: 'Inbox',
-    summary: 'Zain mapped the GACT flow to modules M01 to M16 and asks for confirmation before giving a time estimate.',
-    actions: [{ text: 'Confirm or correct the GACT flow', owner: 'Bernard George' }, { text: 'Send time estimate per module', owner: 'Zain Israr' }],
-    draft: 'Zain,\n\nYour flow is confirmed with two changes:\n1. Code generation builds the full app, not HTML screens only.\n2. CEO approval comes after acceptance.\n\nPlease send the estimate by 12:00.',
-  },
-  {
-    id: 'e2', from: 'Janet James', subject: 'VPS2 capacity and Gitea', project: 'GACT 2.0', when: 'Wed 16 Dec, 16:02', box: 'Inbox',
-    summary: 'Janet reports VPS2 memory at 71 per cent with runners and Gitea, and proposes 16 GB.',
-    actions: [{ text: 'Approve VPS2 upgrade to 16 GB', owner: 'Bernard George' }],
-    draft: 'Janet,\n\nAgreed. Please raise a change request for the 16 GB upgrade so it reaches the decision register.',
-  },
-  {
-    id: 'e3', from: 'XASSIO', subject: 'VPN choice: NetBird', project: 'GACT 2.0', when: 'Wed 16 Dec, 11:40', box: 'Inbox',
-    summary: 'XASSIO recommends NetBird for the Gitea VPN and asks for a go-ahead.',
-    actions: [{ text: 'Decide VPN product', owner: 'Janet James' }],
-    draft: 'Thanks. Janet James will confirm the VPN choice by Friday.',
-  },
-  {
-    id: 'e4', from: 'Saymaa Felix', subject: 'Leave flow test result', project: "H'FORCE", when: 'Tue 15 Dec, 15:10', box: 'Inbox',
-    summary: 'Leave flow passed 11 of 12 checks; the payslip link fails on Android.',
-    actions: [{ text: 'Raise bug for payslip link on Android', owner: 'Zain Israr' }],
-    draft: 'Saymaa,\n\nThank you. A bug is raised for the payslip link and will be fixed in 1.4.3.',
-  },
-  {
-    id: 'e5', from: 'Unknown sender', subject: 'Partnership enquiry', project: null, proposed: 'GINFINA', when: 'Tue 15 Dec, 09:05', box: 'Inbox',
-    summary: 'An outside firm asks about a partnership on energy analytics.',
-    actions: [],
-    draft: 'Thank you for your enquiry. Our team will reply within five working days.',
-  },
-]
-
 export interface PingMessage { id: string; who: string; when: string; text: string; kind?: 'voice' | 'system' | 'instruction'; ack?: string[]; mine?: boolean }
 export const pingRooms = [
   { id: 'gact', name: 'GACT 2.0', group: 'Projects', unread: 5, members: 6, guests: 1, trace: 'AO3' },

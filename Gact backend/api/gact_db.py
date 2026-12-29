@@ -6,12 +6,14 @@ GACT accounts live in their own MongoDB database, GACT (collections `accounts` a
 Set GACT_MONGODB_URL=mongomock:// to run against an in-memory database during
 development and tests; nothing is written to a real server in that mode.
 """
+import asyncio
 import logging
 import os
 from datetime import datetime, timedelta
 
 import bcrypt
 from dotenv import load_dotenv
+from pymongo.errors import PyMongoError
 
 load_dotenv(override=False)
 logger = logging.getLogger(__name__)
@@ -20,6 +22,11 @@ logger = logging.getLogger(__name__)
 MONGODB_URL = os.getenv("GACT_MONGODB_URL") or os.getenv("MONGODB_URL", "mongodb://localhost:27017")
 GACT_DATABASE_NAME = os.getenv("GACT_DATABASE_NAME", "GACT")
 IN_MEMORY = MONGODB_URL.startswith("mongomock://")
+# How long one request may wait for the database. A silent connection is given up after 10 seconds (socketTimeoutMS), and
+# a new one can take 12 seconds on a slow network: both fit in this time, so the driver's own retry can still succeed.
+DB_DEADLINE_SECONDS = 25
+READY_CONNECTIONS = 5
+PING_SECONDS = 20
 
 if IN_MEMORY:
     from mongomock_motor import AsyncMongoMockClient
@@ -28,14 +35,27 @@ if IN_MEMORY:
 else:
     from motor.motor_asyncio import AsyncIOMotorClient
 
-    # Atlas can take more than 5 seconds to answer the first time from slower networks.
-    _client = AsyncIOMotorClient(MONGODB_URL, serverSelectionTimeoutMS=15000, connectTimeoutMS=10000, socketTimeoutMS=10000)
+    # Atlas can take more than 5 seconds to answer the first time from slower networks. connectTimeoutMS
+    # is also the limit for the mongodb+srv DNS lookup at startup, so allow 20 seconds for slow DNS.
+    # minPoolSize keeps connections open and ready, so a page that asks for several things does not wait for new ones.
+    _client = AsyncIOMotorClient(MONGODB_URL, serverSelectionTimeoutMS=20000, connectTimeoutMS=20000, socketTimeoutMS=10000, minPoolSize=READY_CONNECTIONS)
 
 db = _client[GACT_DATABASE_NAME]
 accounts = db["accounts"]
 mfa_challenges = db["mfa_challenges"]
 # Intake records (S05), one document per problem, owned by the account that created it.
 intakes = db["intakes"]
+
+
+async def keep_ready() -> None:
+    """Runs next to the API: uses the open connections every few seconds. Routers silently drop connections that nobody
+    uses, and a request that gets such a one waits until it times out. A dead one is found here and replaced."""
+    while not IN_MEMORY:
+        await asyncio.sleep(PING_SECONDS)
+        results = await asyncio.gather(*(_client.admin.command("ping") for _ in range(READY_CONNECTIONS)), return_exceptions=True)
+        failed = [type(r).__name__ for r in results if isinstance(r, PyMongoError)]
+        if failed:
+            logger.warning("gact.db.ping_failed: %d of %d, %s", len(failed), READY_CONNECTIONS, failed[0])
 
 
 def hash_password(password: str) -> str:

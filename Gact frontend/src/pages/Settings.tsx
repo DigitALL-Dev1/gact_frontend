@@ -46,7 +46,7 @@ export function DisplaySettingsPage() {
         </Card>
         <Card title="Menu">
           <Toggle label="Bottom tabs on phone" checked={display.bottomTabs} onChange={(bottomTabs) => setDisplay({ bottomTabs })} />
-          <Toggle label="Pin Approval inbox" checked={display.pinApprovals} onChange={(pinApprovals) => setDisplay({ pinApprovals })} />
+          <Toggle label="Pin Approvals" checked={display.pinApprovals} onChange={(pinApprovals) => setDisplay({ pinApprovals })} />
           <Toggle label="Show AI rail" checked={display.showAiRail} onChange={(showAiRail) => setDisplay({ showAiRail })} />
           <Toggle label="Group by stage" checked={display.groupByStage} onChange={(groupByStage) => setDisplay({ groupByStage })} />
         </Card>

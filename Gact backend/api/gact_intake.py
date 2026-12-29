@@ -26,13 +26,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import PyMongoError
 
 from api.gact_auth import require_module
-from api.gact_db import intakes
+from api.gact_db import DB_DEADLINE_SECONDS, accounts, intakes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MODULE = "Prove and define"
-DB_DEADLINE_SECONDS = 15
 PROBLEM_MAX = 280
 
 Tier = Literal["T1", "T2", "T3"]
@@ -82,6 +81,8 @@ class IntakeOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     submitted_at: Optional[datetime] = None
+    # In a list: whose project this is, when it is not your own.
+    owner: str = ""
 
 
 class IntakeList(BaseModel):
@@ -140,6 +141,26 @@ def _require_draft(doc: dict) -> None:
 access = require_module(MODULE)
 
 
+def project_access(module: str):
+    """Access to one project, for routes with an intake_id. People open their own projects; the CEO opens and edits all of them.
+
+    For someone else's project the CEO gets the owner's id as "_id", because everything in a project is stored under its
+    owner. The CEO's own id is then in "actor_id", and the name and role stay the CEO's.
+    """
+    async def check(intake_id: str, acc: dict = Depends(require_module(module))) -> dict:
+        if acc.get("role") != "CEO":
+            return acc
+        doc = await _db(intakes.find_one({"_id": intake_id, "module": MODULE}, {"account_id": 1}))
+        if not doc or doc["account_id"] == acc["_id"]:
+            return acc
+        logger.info("gact.project.opened_by_ceo: project=%s owner=%s actor=%s", intake_id, doc["account_id"], acc["_id"])
+        return {**acc, "_id": doc["account_id"], "actor_id": acc["_id"]}
+    return check
+
+
+project = project_access(MODULE)
+
+
 # ---------- Routes ----------
 @router.post("", response_model=IntakeOut, status_code=status.HTTP_201_CREATED, summary="Save a new intake as a draft, or submit it")
 async def create_intake(body: IntakeCreate, acc: dict = Depends(access)):
@@ -165,28 +186,32 @@ async def create_intake(body: IntakeCreate, acc: dict = Depends(access)):
     return _out(doc)
 
 
-@router.get("", response_model=IntakeList, summary="Your intakes in Prove and define, newest first")
+@router.get("", response_model=IntakeList, summary="Your intakes in Prove and define, newest first; every project for the CEO")
 async def list_intakes(
     acc: dict = Depends(access),
     status_filter: Optional[Literal["draft", "submitted"]] = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     skip: int = Query(default=0, ge=0),
 ):
-    query: dict = {"account_id": acc["_id"], "module": MODULE}
+    query: dict = {"module": MODULE}
+    if acc.get("role") != "CEO":
+        query["account_id"] = acc["_id"]
     if status_filter:
         query["status"] = status_filter
     total = await _db(intakes.count_documents(query))
     docs = await _db(intakes.find(query).sort("updated_at", -1).skip(skip).limit(limit).to_list(length=limit))
-    return IntakeList(items=[_out(d) for d in docs], total=total)
+    others = {d["account_id"] for d in docs} - {acc["_id"]}
+    names = {a["_id"]: a["name"] for a in await _db(accounts.find({"_id": {"$in": list(others)}}, {"name": 1}).to_list(length=None))} if others else {}
+    return IntakeList(items=[_out(d).model_copy(update={"owner": names.get(d["account_id"], "")}) for d in docs], total=total)
 
 
 @router.get("/{intake_id}", response_model=IntakeOut, summary="One of your intakes")
-async def get_intake(intake_id: str, acc: dict = Depends(access)):
+async def get_intake(intake_id: str, acc: dict = Depends(project)):
     return _out(await _get_owned(acc, intake_id))
 
 
 @router.patch("/{intake_id}", response_model=IntakeOut, summary="Change a draft; send only the fields that change")
-async def update_intake(intake_id: str, body: IntakeFields, acc: dict = Depends(access)):
+async def update_intake(intake_id: str, body: IntakeFields, acc: dict = Depends(project)):
     doc = await _get_owned(acc, intake_id)
     _require_draft(doc)
     changes = body.model_dump(exclude_unset=True)
@@ -205,7 +230,7 @@ async def update_intake(intake_id: str, body: IntakeFields, acc: dict = Depends(
 
 
 @router.post("/{intake_id}/submit", response_model=IntakeOut, summary="Submit a draft for the G0 decision")
-async def submit_intake(intake_id: str, acc: dict = Depends(access)):
+async def submit_intake(intake_id: str, acc: dict = Depends(project)):
     doc = await _get_owned(acc, intake_id)
     _require_draft(doc)
     _refuse_incomplete(doc)

@@ -37,7 +37,7 @@ export const SCREENS_RAW = [
  },
  {
   "code": "S04",
-  "title": "Approval inbox",
+  "title": "Approvals",
   "path": "/inbox",
   "group": "Home",
   "refs": [
@@ -682,9 +682,9 @@ export interface MenuItem { code: string; label?: string; path?: string; doc?: '
  */
 export const EXPRESS_PATH: (MenuItem & { label: string; path: string })[] = [
   { code: 'S05', label: 'Intake, G0', path: '/prove/intake' },
-  { code: 'S07', label: 'BRD', path: '/define?doc=brd', doc: 'brd' },
+  { code: 'S07', label: 'BRD', path: '/define/brd', doc: 'brd' },
   { code: 'S18', label: 'Generate screens', path: '/define/screens' },
-  { code: 'S07', label: 'PRD', path: '/define?doc=prd', doc: 'prd' },
+  { code: 'S07', label: 'PRD', path: '/define/prd', doc: 'prd' },
   { code: 'S11', label: 'AI architect', path: '/architecture/ai' },
   { code: 'S20', label: 'Plan and Go', path: '/invest' },
   { code: 'S21', label: 'Build monitor', path: '/build' },
@@ -693,18 +693,18 @@ export const EXPRESS_PATH: (MenuItem & { label: string; path: string })[] = [
   { code: 'S43', label: 'Value check', path: '/operate' },
 ]
 export const EXPRESS_MENU: { group: string; items: MenuItem[] }[] = [
-  { group: 'Home', items: [{ code: 'S03' }, { code: 'S04' }] },
+  { group: 'Home', items: [{ code: 'S03' }, { code: 'S04', label: 'Approvals' }] },
   { group: 'Express path', items: EXPRESS_PATH },
   { group: 'Communicate', items: [{ code: 'S49' }, { code: 'S50' }] },
   { group: 'Settings', items: [{ code: 'S59' }] },
 ]
 export const EXPRESS_CODES = new Set(EXPRESS_MENU.flatMap((g) => g.items.map((i) => i.code)))
 
-/** Which Express step a page is: S07 is told apart by its ?doc= value (BRD when missing). */
+/** Which Express step a page is: S07 is told apart by its path or ?doc= value (BRD when missing). */
 export function expressStepIndex(pathname: string, search: string): number {
   const screen = screenByPath(pathname)
   if (!screen) return -1
-  const doc = new URLSearchParams(search).get('doc') === 'prd' ? 'prd' : 'brd'
+  const doc = new URLSearchParams(search).get('doc') === 'prd' || pathname === '/define/prd' ? 'prd' : 'brd'
   return EXPRESS_PATH.findIndex((st) => st.code === screen.code && (!st.doc || st.doc === doc))
 }
 

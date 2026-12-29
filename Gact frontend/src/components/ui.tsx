@@ -414,8 +414,10 @@ export function Modal({ open, title, onClose, children }: { open: boolean; title
     }
     if (!open && d.open) d.close()
   }, [open])
+  // The browser reports a close a little late. By then this or another dialog may be open, and it must stay open.
+  const closed = () => { if (open && !ref.current?.open) onClose() }
   return (
-    <dialog ref={ref} className="modal" onClose={onClose} onCancel={onClose} aria-labelledby="modal-title">
+    <dialog ref={ref} className="modal" onClose={closed} onCancel={onClose} aria-labelledby="modal-title">
       <div className="modal-head">
         <h2 id="modal-title">{title}</h2>
         <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>

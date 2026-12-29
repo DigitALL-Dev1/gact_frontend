@@ -430,7 +430,7 @@ export const usageHistory = [
 ]
 
 export const alerts = [
-  { id: 'a1', event: 'Decision waiting', text: 'Release GACT-R-0001 needs your approval.', when: '3 h ago', tone: 'blue' as Tone, link: '/inbox' },
+  { id: 'a1', event: 'Decision waiting', text: 'Release GACT-R-0001 needs your approval.', when: '3 h ago', tone: 'blue' as Tone, link: '/release' },
   { id: 'a2', event: 'S2 alert', text: "H'FORCE login latency above 3 seconds. Rollback prepared.", when: '1 h ago', tone: 'amber' as Tone, link: '/service-desk' },
   { id: 'a3', event: 'Gate passed', text: 'Ples SMS passed G2 Define.', when: '2 days ago', tone: 'green' as Tone, link: '/define' },
   { id: 'a4', event: 'Budget at 80 per cent', text: 'GSignal has used 92 per cent of its budget.', when: 'Today', tone: 'red' as Tone, link: '/programmes/gsignal' },

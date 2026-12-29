@@ -1,464 +1,466 @@
-import { useEffect, useMemo, useState } from 'react'
-import { AiPanel, Badge, Field, Modal, Page, Panel, Sparkle, type KeyFigure } from '../../components/ui'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Badge, DataTable, Field, Modal, Page, Panel, Sparkle } from '../../components/ui'
 import { SecondFactorModal } from '../../components/Decision'
+import { useNewer } from '../../api/cache'
+import { tellApprovals } from '../../api/approvals'
+import { getArchitecture } from '../../api/expressArchitecture'
+import { getSavedBrd } from '../../api/expressBrd'
 import {
-  DEFAULT_PARAMS, PARAM_DEFS, PRESETS, SCENARIOS_KEY, SCOPE_LEVELS, simulate,
-  type Forecast, type PlanParams, type SavedScenario,
-} from '../../data/design'
+  decide, estimateWork, getPlan, saveSettings, saveTasks, sendToCeo, takeBack,
+  type Plan, type PlanDecision, type PlanParams, type PlanSettings, type Scenario, type Task, type TaskPreview,
+} from '../../api/expressPlan'
+import { getSavedPrd } from '../../api/expressPrd'
+import { currentProject } from '../../api/project'
+import { DEFAULT_PARAMS, PARAMS, PLANS, RECOMMENDED, SCOPES, UPWORK, inScope, planParams, simulate, waysToMeet, type Way } from '../../data/planModel'
 import { useStore } from '../../state/store'
+import { useUnsaved } from '../../state/unsaved'
+import { Histogram, SpendChart, TradeChart, n0, usd } from './PlanCharts'
+import { assumptions, planDocument } from './planExport'
+import { download } from './wordReport'
 import '../../styles/design.css'
+import '../../styles/screens.css'
 
-const usd = (n: number) => `USD ${Math.round(n).toLocaleString('en-US')}`
-const n0 = (n: number) => Math.round(n).toLocaleString('en-US')
-const BASIS = '14 past builds in the cost history, token prices of 1 Dec 2026'
-let rateFlagLogged = false
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Please try again.')
+const dayText = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+const same = (a: PlanParams, b: PlanParams) => (Object.keys(a) as (keyof PlanParams)[]).every((k) => a[k] === b[k])
+const PRIORITY = { M: 'Must', S: 'Should', C: 'Could' }
+const FIT = { high: 'Mostly', medium: 'Partly', low: 'Hardly' }
+const TONE: Record<PlanDecision['decision'], 'green' | 'red' | 'amber'> = { Go: 'green', 'No-go': 'red', Pivot: 'amber' }
+const OWN = 'Your own settings'
 
-interface Proposal {
-  params: PlanParams
-  changes: { label: string; from: string; to: string; effect: number }[]
-  p50: number
-  p80: number
-  days: number
-  chance: number
-  tradeoffs: string[]
-}
-
-const TRADEOFF: Partial<Record<keyof PlanParams, (from: number, to: number) => string>> = {
-  scope: (f, t) => f - t === 1 ? 'Two Should items, the GCOM export and S60 report scheduling, move to phase 2' : `Scope drops to ${SCOPE_LEVELS[t]}; ${f - t} steps of scope move to a later phase`,
-  reviewRounds: (f, t) => `${f - t} review round${f - t > 1 ? 's' : ''} fewer per screen, plus a 10 minute call; rework risk rises slightly`,
-  automation: (_f, t) => `Agents build ${t}% of packets; each builder reviews more agent work`,
-  claudeShare: (_f, t) => `More packets on Codex (${100 - t}%) at a lower token price; Claude still reviews`,
-  parallelSlots: (_f, t) => `${t} agent packets at once; higher peak load on the VPS2 runners`,
-  builders: (_f, t) => `${t} builder${t > 1 ? 's' : ''}; the timeline grows`,
-  hoursPerDay: (_f, t) => `${t} hours per day per builder`,
-}
-const WEIGHT: Partial<Record<keyof PlanParams, number>> = { scope: 3, reviewRounds: 1.2, automation: 0.08, claudeShare: 0.025, parallelSlots: 0.3, builders: 0.9 }
-
-function fmt(key: keyof PlanParams, v: number) { return PARAM_DEFS.find((d) => d.key === key)!.fmt(v) }
-
-/** Searches the allowed ranges for parameter sets whose P80 meets the target, with the fewest and smallest changes. */
-function solve(base: PlanParams, target: number): { proposals: Proposal[]; closest: { p80: number; params: PlanParams } | null } {
-  const range = (v: number, deltas: number[], min: number, max: number) => [...new Set(deltas.map((d) => v + d).filter((x) => x >= min && x <= max))]
-  const cands: PlanParams[] = []
-  for (const scope of range(base.scope, [0, -1, -2], 0, 3))
-    for (const reviewRounds of range(base.reviewRounds, [0, -1], 1, 4))
-      for (const automation of range(base.automation, [0, 5, 10, 15], 40, 90))
-        for (const claudeShare of range(base.claudeShare, [0, -20, -40], 0, 100))
-          for (const parallelSlots of range(base.parallelSlots, [0, 1], 1, 6))
-            for (const builders of range(base.builders, [0, -1], 1, 4))
-              cands.push({ ...base, scope, reviewRounds, automation, claudeShare, parallelSlots, builders })
-  const score = (p: PlanParams) => (Object.keys(WEIGHT) as (keyof PlanParams)[]).reduce((s, k) => s + Math.abs(p[k] - base[k]) * (WEIGHT[k] ?? 0), 0)
-  const quick = cands.map((p) => ({ p, f: simulate(p, 300) }))
-  const closestQ = [...quick].sort((x, y) => x.f.p80 - y.f.p80)[0]
-  const meeting = quick.filter((q) => q.f.p80 <= target * 0.995 && score(q.p) > 0).sort((x, y) => score(x.p) - score(y.p) || x.f.p80 - y.f.p80)
-  const picked: PlanParams[] = []
-  const signatures = new Set<string>()
-  const baseF = simulate(base)
-  for (const q of meeting) {
-    const sig = (Object.keys(WEIGHT) as (keyof PlanParams)[]).filter((k) => q.p[k] !== base[k]).join(',')
-    if (signatures.has(sig)) continue
-    const full = simulate(q.p)
-    if (full.p80 > target) continue
-    signatures.add(sig)
-    picked.push(q.p)
-    if (picked.length === 3) break
-  }
-  const proposals = picked.map((p): Proposal => {
-    const f = simulate(p)
-    const keys = (Object.keys(WEIGHT) as (keyof PlanParams)[]).filter((k) => p[k] !== base[k])
-    return {
-      params: p, p50: f.p50, p80: f.p80, days: f.days50, chance: f.chance(target),
-      changes: keys.map((k) => ({ label: PARAM_DEFS.find((d) => d.key === k)!.label, from: fmt(k, base[k]), to: fmt(k, p[k]), effect: simulate({ ...base, [k]: p[k] }).p80 - baseF.p80 })),
-      tradeoffs: keys.map((k) => TRADEOFF[k]?.(base[k], p[k]) ?? '').filter(Boolean),
-    }
-  })
-  return { proposals, closest: proposals.length ? null : closestQ ? { p80: simulate(closestQ.p).p80, params: closestQ.p } : null }
-}
-
-/* ------------------------------------------------------------------ Charts (inline SVG) */
-
-function SpendChart({ f, target }: { f: Forecast; target: number }) {
-  const W = 560, H = 250, L = 44, R = 92, T = 12, B = 26
-  const xMax = Math.ceil(f.days80) + 1
-  const yMax = Math.ceil((Math.max(f.p80, target) * 1.2) / 500) * 500
-  const sx = (d: number) => L + (d / xMax) * (W - L - R)
-  const sy = (c: number) => T + (1 - c / yMax) * (H - T - B)
-  const g = (v: number) => 1 / (1 + Math.exp(-9 * (v - 0.5)))
-  const s = (u: number) => (g(Math.min(1, Math.max(0, u))) - g(0)) / (g(1) - g(0))
-  const curve = (cost: number, days: number) => (t: number) => cost * s(t / days)
-  const c20 = curve(f.p20, f.days20), c50 = curve(f.p50, f.days50), c80 = curve(f.p80, f.days80)
-  const ts = Array.from({ length: 61 }, (_, i) => (i * xMax) / 60)
-  const upper = ts.map((t) => `${sx(t)},${sy(Math.max(c20(t), c80(t)))}`)
-  const lower = ts.map((t) => `${sx(t)},${sy(Math.min(c20(t), c80(t)))}`).reverse()
-  const labels = [{ k: 'P80', v: f.p80 }, { k: 'P50', v: f.p50 }, { k: 'P20', v: f.p20 }].map((l) => ({ ...l, y: sy(l.v) }))
-  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 13) labels[i].y = labels[i - 1].y + 13
-  const xStep = xMax > 12 ? 4 : 2
-  return (
-    <svg className="v3-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Predicted cumulative spend: P20 ${usd(f.p20)}, P50 ${usd(f.p50)}, P80 ${usd(f.p80)} against a target of ${usd(target)}, about ${f.days50.toFixed(1)} days at P50.`}>
-      {[0, 1, 2, 3, 4].map((i) => {
-        const v = (yMax / 4) * i
-        return <g key={i}><line className="axis" x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} /><text x={L - 6} y={sy(v) + 4} textAnchor="end">{n0(v)}</text></g>
-      })}
-      {Array.from({ length: Math.floor(xMax / xStep) + 1 }, (_, i) => i * xStep).map((d) => <text key={d} x={sx(d)} y={H - 8} textAnchor="middle">Day {d}</text>)}
-      <polygon className="band" points={[...upper, ...lower].join(' ')} />
-      <polyline className="p50" points={ts.map((t) => `${sx(t)},${sy(c50(t))}`).join(' ')} />
-      <line className="target" x1={L} x2={W - R} y1={sy(target)} y2={sy(target)} />
-      <text className="target-label" x={L + 8} y={sy(target) - 6}>Target {usd(target)}</text>
-      {labels.map((l) => <text key={l.k} x={W - R + 6} y={l.y + 4} className={l.k === 'P50' ? 'strong' : ''}>{l.k} {n0(l.v)}</text>)}
-    </svg>
-  )
-}
-
-interface TradePoint { label: string; days: number; cost: number; kind: 'preset' | 'current' | 'ai' | 'saved' }
-function TradeChart({ points, target }: { points: TradePoint[]; target: number }) {
-  const W = 300, H = 230, L = 40, R = 14, T = 12, B = 24
-  const xs = points.map((p) => p.days), ys = [...points.map((p) => p.cost), target]
-  const x0 = Math.floor(Math.min(...xs) - 1), x1 = Math.ceil(Math.max(...xs) + 1)
-  const y0 = Math.floor((Math.min(...ys) * 0.85) / 250) * 250, y1 = Math.ceil((Math.max(...ys) * 1.08) / 250) * 250
-  const sx = (d: number) => L + ((d - x0) / (x1 - x0)) * (W - L - R)
-  const sy = (c: number) => T + (1 - (c - y0) / (y1 - y0)) * (H - T - B)
-  const presets = points.filter((p) => p.kind === 'preset').sort((a, b) => a.days - b.days)
-  const color = { preset: '#56625d', current: 'var(--primary)', ai: 'var(--violet)', saved: '#9aa5a0' }
-  return (
-    <svg className="v3-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Cost against timeline: ${points.map((p) => `${p.label} ${usd(p.cost)} in ${p.days.toFixed(1)} days`).join('; ')}.`}>
-      {[0, 1, 2, 3].map((i) => { const v = y0 + ((y1 - y0) / 3) * i; return <text key={i} x={L - 4} y={sy(v) + 4} textAnchor="end">{n0(v)}</text> })}
-      {[0, 1, 2, 3].map((i) => { const d = x0 + ((x1 - x0) / 3) * i; return <text key={i} x={sx(d)} y={H - 6} textAnchor="middle">{d.toFixed(0)} d</text> })}
-      <line className="axis" x1={L} x2={W - R} y1={H - B} y2={H - B} />
-      <polyline points={presets.map((p) => `${sx(p.days)},${sy(p.cost)}`).join(' ')} fill="none" stroke="#9aa5a0" strokeDasharray="3 3" />
-      <line className="target" x1={L} x2={W - R} y1={sy(target)} y2={sy(target)} />
-      {points.map((p) => (
-        <g key={`${p.kind}-${p.label}`}>
-          <circle cx={sx(p.days)} cy={sy(p.cost)} r={p.kind === 'current' ? 7 : p.kind === 'saved' ? 4 : 5.5} fill={color[p.kind]}><title>{`${p.label}: ${usd(p.cost)}, ${p.days.toFixed(1)} days`}</title></circle>
-          <text x={sx(p.days) + 8} y={sy(p.cost) - 6} style={{ fill: p.kind === 'ai' ? 'var(--violet-fg)' : p.kind === 'current' ? 'var(--primary)' : undefined, fontWeight: p.kind === 'current' || p.kind === 'ai' ? 700 : 400 }}>{p.label}</text>
-        </g>
-      ))}
-    </svg>
-  )
-}
-
-function Histogram({ f, target }: { f: Forecast; target: number }) {
-  const W = 560, H = 140, L = 10, B = 22
-  const min = Math.min(...f.costs), max = Math.max(...f.costs)
-  const bins = 28
-  const w = (max - min) / bins || 1
-  const counts = Array.from({ length: bins }, () => 0)
-  f.costs.forEach((c) => { counts[Math.min(bins - 1, Math.floor((c - min) / w))]++ })
-  const top = Math.max(...counts)
-  const bw = (W - 2 * L) / bins
-  const sx = (c: number) => L + ((c - min) / (max - min || 1)) * (W - 2 * L)
-  return (
-    <svg className="v3-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Spread of ${f.runs} simulated runs from ${usd(min)} to ${usd(max)}; ${Math.round(f.chance(target) * 100)} per cent within the target.`}>
-      {counts.map((c, i) => {
-        const h = (c / top) * (H - B - 10)
-        const mid = min + (i + 0.5) * w
-        return <rect key={i} x={L + i * bw + 1} y={H - B - h} width={bw - 2} height={h} rx="1" fill={mid <= target ? 'var(--chart-green)' : '#d97706'}><title>{`${usd(min + i * w)} to ${usd(min + (i + 1) * w)}: ${c} runs`}</title></rect>
-      })}
-      {[{ k: 'P20', v: f.p20 }, { k: 'P50', v: f.p50 }, { k: 'P80', v: f.p80 }].map((p) => (
-        <g key={p.k}><line x1={sx(p.v)} x2={sx(p.v)} y1={4} y2={H - B} stroke="var(--text)" strokeDasharray="2 2" /><text x={sx(p.v)} y={H - 6} textAnchor="middle" className="strong">{p.k}</text></g>
-      ))}
-      {target >= min && target <= max && <line className="target" x1={sx(target)} x2={sx(target)} y1={0} y2={H - B} />}
-    </svg>
-  )
-}
-
-/* ------------------------------------------------------------------ Page */
-
-/** S20 Plan options, predictive (FR-INV-01 to 07): parameters, 1,000 simulated runs, Solve for budget, Go with caps. */
+/** S20 Plan and Go (FR-INV-01 to 07): the work estimated from the project, three plans, a forecast, and the CEO's decision. */
 export default function PlanOptionsV3() {
-  const { can, user, log, toast, planDecision, setPlanDecision, addDecision } = useStore()
+  const { can, user, account, log, toast, addDecision } = useStore()
+  const [loading, setLoading] = useState(true)
+  const [intakeId, setIntakeId] = useState<string | null>(null)
+  const [hasBrd, setHasBrd] = useState(false)
+  const [missing, setMissing] = useState<string[]>([])
+  const [plan, setPlan] = useState<Plan | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [arriving, setArriving] = useState<TaskPreview[] | null>(null)
   const [params, setParams] = useState<PlanParams>(DEFAULT_PARAMS)
-  const [name, setName] = useState('Scenario A')
-  const [targetText, setTargetText] = useState('1300')
-  const target = Math.max(100, Number(targetText.replace(/[^\d.]/g, '')) || 1300)
-  const [saved, setSaved] = useState<SavedScenario[]>(() => { try { return JSON.parse(localStorage.getItem(SCENARIOS_KEY) ?? '[]') as SavedScenario[] } catch { return [] } })
-  const [solved, setSolved] = useState<ReturnType<typeof solve> | null>(null)
-  const [propIdx, setPropIdx] = useState(0)
-  const [rateSet, setRateSet] = useState(false)
-  const [saveOpen, setSaveOpen] = useState(false)
-  const [saveName, setSaveName] = useState('')
+  const [targetText, setTargetText] = useState('')
+  const [scenarios, setScenarios] = useState<Scenario[]>([])
+  const [draft, setDraft] = useState<Task[] | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [ways, setWays] = useState<{ target: number; ways: Way[]; closest: number } | null>(null)
+  const [naming, setNaming] = useState<string | null>(null)
   const [twoFactor, setTwoFactor] = useState(false)
-  const [pending, setPending] = useState<'Pivot' | 'No-go' | null>(null)
+  const [asking, setAsking] = useState<'No-go' | 'Pivot' | null>(null)
   const [reason, setReason] = useState('')
-  const [decided, setDecided] = useState<{ name: string; p50: number; p80: number; tokens: number; hours: number; days: number } | null>(null)
+  const [sending, setSending] = useState(false)
+  const [note, setNote] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const abort = useRef<AbortController | null>(null)
+  const touched = useRef(false)
 
-  useEffect(() => { localStorage.setItem(SCENARIOS_KEY, JSON.stringify(saved)) }, [saved])
+  const show = (p: Plan | null) => {
+    setPlan(p)
+    setDraft(null)
+    const s = p?.settings
+    if (s) { setParams(s.params); setTargetText(s.target ? String(s.target) : ''); setScenarios(s.scenarios) }
+    if (p?.request && can('approve')) setParams(p.request.params) // what the CEO is asked to approve
+    if (p?.decision?.decision === 'Go' && p.decision.params) setParams(p.decision.params) // what was approved
+  }
+
+  const newer = useNewer(!!arriving || !!draft || saving || touched.current || naming !== null || twoFactor || !!asking || sending || exporting)
+  useUnsaved(!!draft && 'Your changes to the tasks are not saved.')
   useEffect(() => {
-    // FR-INV-07: an unset hourly rate is flagged as a placeholder and logged for CEO verification.
-    if (rateFlagLogged) return
-    rateFlagLogged = true
-    log('Flagged placeholder hourly rate for CEO verification', `S20 Plan options, ${usd(DEFAULT_PARAMS.hourlyRate)} per hour`)
-  }, [log])
+    let cancelled = false
+    ;(async () => {
+      try {
+        const project = await currentProject()
+        if (project) {
+          const [brd, prd, arch, saved] = await Promise.all([getSavedBrd(project.id), getSavedPrd(project.id), getArchitecture(project.id), getPlan(project.id)])
+          if (cancelled) return
+          setIntakeId(project.id)
+          setHasBrd(!!brd)
+          setMissing([...(prd ? [] : ['PRD']), ...(arch ? [] : ['architecture'])])
+          show(saved)
+        }
+      } catch (e) {
+        if (!cancelled) setError(errorText(e))
+      }
+      if (!cancelled) setLoading(false)
+    })()
+    return () => { cancelled = true; abort.current?.abort() }
+  }, [newer]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const f = useMemo(() => simulate(params), [params])
-  const tornado = useMemo(() => {
-    const base = simulate(params, 250).p50
-    return PARAM_DEFS.map((d) => {
-      const lo = simulate({ ...params, [d.key]: d.min }, 250).p50 - base
-      const hi = simulate({ ...params, [d.key]: d.max }, 250).p50 - base
+  const decision = plan?.decision ?? null
+  const locked = decision?.decision === 'Go'
+  const editable = can('edit') && !locked && !arriving
+  const tasks = draft ?? plan?.tasks ?? []
+  const target = Number(targetText.replace(/[^\d.]/g, '')) || null
+
+  const f = useMemo(() => simulate(tasks, params), [tasks, params])
+  const plans = useMemo(() => PLANS.map((p) => { const q = planParams(p.change, params); return { ...p, params: q, f: simulate(tasks, q) } }), [tasks, params.hourlyRate, params.otherCosts]) // eslint-disable-line react-hooks/exhaustive-deps
+  const name = plans.find((p) => same(p.params, params))?.name ?? scenarios.find((s) => same(s.params, params))?.name ?? OWN
+  const movers = useMemo(() => {
+    const base = simulate(tasks, params, 250).p50
+    return PARAMS.map((d) => {
+      const at = (v: number) => simulate(tasks, { ...params, [d.key]: v }, 250).p50 - base
+      const lo = at(d.min), hi = at(d.max)
       return { label: d.label, lo: Math.min(lo, hi, 0), hi: Math.max(lo, hi, 0) }
     }).sort((a, b) => b.hi - b.lo - (a.hi - a.lo)).slice(0, 6)
-  }, [params])
-  const presetF = useMemo(() => PRESETS.map((p) => simulate(p.params, 500)), [])
-  const chance = f.chance(target)
-  const proposals = solved?.proposals ?? []
-  const prop = proposals[propIdx]
+  }, [tasks, params])
+  const span = Math.max(1, ...movers.map((m) => Math.max(-m.lo, m.hi)))
 
-  function setParam(k: keyof PlanParams, v: number) {
-    setParams((p) => ({ ...p, [k]: v }))
-  }
-  function runSolve() {
-    const res = solve(params, target)
-    setSolved(res)
-    setPropIdx(0)
-    log('Asked AI to solve for budget', `${usd(target)} at P80, ${res.proposals.length} proposals`)
-    if (!res.proposals.length) toast(`No parameter set within the allowed ranges meets ${usd(target)} at P80.`, 'violet')
-  }
-  function applyProposal(p: Proposal, i: number) {
-    setParams(p.params)
-    setName(`AI solve ${i + 1}`)
-    log('Applied AI solve to parameters', `Option ${i + 1}, P80 ${usd(p.p80)}`)
-    toast(`Option ${i + 1} applied to the sliders. Nothing is decided until Go.`)
-  }
-  function saveScenario(nm: string, p: PlanParams, source: SavedScenario['source']) {
-    const fc = simulate(p)
-    const sc: SavedScenario = { id: `sc${Date.now()}`, name: nm, params: p, p50: fc.p50, p80: fc.p80, days: fc.days50, source }
-    setSaved((list) => [...list.filter((x) => x.name !== nm), sc])
-    log('Saved plan scenario', `${nm}, P50 ${usd(fc.p50)}, P80 ${usd(fc.p80)}`)
-    toast(`${nm} saved.`)
-  }
-  function rejectProposal(i: number) {
-    log('Rejected AI solve option', `Option ${i + 1} for ${usd(target)}`)
-    const rest = proposals.filter((_, j) => j !== i)
-    setSolved(rest.length ? { proposals: rest, closest: null } : null)
-    setPropIdx(0)
-    toast(`Option ${i + 1} rejected.`, 'blue')
-  }
-  function load(nm: string, p: PlanParams) {
-    setParams(p)
-    setName(nm)
-    toast(`${nm} loaded into the sliders.`, 'blue')
-  }
-  function go() {
-    setTwoFactor(false)
-    const snap = { name, p50: f.p50, p80: f.p80, tokens: f.tokens * 1.2, hours: f.hours * 1.15, days: f.days80 }
-    setDecided(snap)
-    setPlanDecision({ option: name, decision: 'Go', cap: Math.round(f.p80) })
-    addDecision({ decision: `Cost baseline ${usd(f.p50)} and cap ${usd(f.p80)} from ${name}`, options: `${PRESETS.map((p) => p.name).join(', ')}, ${name}`, review: 'Daily re-forecast after G3', source: `S20, ${BASIS}` })
-    toast(`Go recorded on ${name}. Baseline ${usd(f.p50)}, cap ${usd(f.p80)}.`)
+  // The settings are kept with the project a moment after the last change.
+  useEffect(() => {
+    if (!touched.current || !intakeId || !editable) return
+    const settings: PlanSettings = { params, name, target, scenarios }
+    const timer = setTimeout(() => {
+      touched.current = false
+      saveSettings(intakeId, settings).catch((e) => setError(`The settings were not saved. ${errorText(e)}`))
+    }, 900)
+    return () => clearTimeout(timer)
+  }, [params, target, scenarios, intakeId, editable, name])
+  const change = (next: Partial<PlanParams>) => { touched.current = true; setWays(null); setParams((p) => ({ ...p, ...next })) }
+
+  async function estimate() {
+    if (!intakeId || arriving) return
+    if (draft && !window.confirm('You have unsaved changes to the tasks. Estimate again anyway?')) return
+    const controller = new AbortController()
+    abort.current = controller
+    const wasSent = !!plan?.request
+    setError(null); setWays(null); setDraft(null); setArriving([])
+    try {
+      const next = await estimateWork(intakeId, (t) => setArriving((a) => [...(a ?? []), ...t]), controller.signal)
+      show(next)
+      setMissing([...(next.sources.includes('PRD') ? [] : ['PRD']), ...(next.sources.includes('architecture') ? [] : ['architecture'])])
+      log('Estimated the build', `${next.product}: ${next.tasks.length} tasks from the ${next.sources.join(', ')}`)
+      toast(`${next.tasks.length} tasks estimated.${wasSent ? ' The old plan left the CEO\'s list: send the new one.' : ''}`, 'violet')
+      if (wasSent) tellApprovals()
+    } catch (e) {
+      if (!controller.signal.aborted) setError(errorText(e))
+    }
+    abort.current = null
+    setArriving(null)
   }
 
-  const goReason = !can('approve') ? `Only the CEO records Go. You are signed in as ${user.role}.` : planDecision ? `${planDecision.decision} already recorded on ${planDecision.option}.` : undefined
-  const over = (v: number) => v > target
-  const keyFigures: KeyFigure[] = [
-    { label: 'Target', value: usd(target), tone: 'blue' },
-    { label: 'P50', value: usd(f.p50), tone: over(f.p50) ? 'amber' : 'green', ...(over(f.p50) ? { why: { reasons: [`Half the simulated runs cost more than ${usd(f.p50)}`, `${tornado[0]?.label} moves the cost most`], facts: [{ fact: `${f.runs} runs, P50 ${usd(f.p50)}`, source: 'S20 simulation' }, { fact: `Target ${usd(target)}`, source: 'Target budget field' }], rationale: 'The median run is above the target, so the plan is more likely than not to overspend.', validation: `Recomputed from ${f.runs} seeded runs on ${BASIS}.` } } : {}) },
-    { label: 'P80', value: usd(f.p80), tone: over(f.p80) ? 'amber' : 'green', ...(over(f.p80) ? { why: { reasons: [`One run in five costs more than ${usd(f.p80)}`], facts: [{ fact: `P80 ${usd(f.p80)} against ${usd(target)}`, source: 'S20 simulation' }], rationale: 'Caps are set at P80. Solve for budget proposes changes that bring P80 to the target.', validation: `Recomputed from ${f.runs} seeded runs.` } } : {}) },
-    { label: 'Within target', value: `${Math.round(chance * 100)}%`, tone: chance >= 0.8 ? 'green' : 'amber', ...(chance < 0.8 ? { why: { reasons: [`${Math.round(chance * 100)} per cent of runs cost ${usd(target)} or less`], facts: [{ fact: `${Math.round(chance * f.runs)} of ${f.runs} runs within target`, source: 'S20 simulation' }], rationale: 'A plan is comfortable when at least 80 per cent of runs meet the target.', validation: 'Counted directly from the simulated runs.' } } : {}) },
-    { label: 'Timeline', value: `${Math.round(f.days50)} days`, tone: 'grey', trend: `P80 ${f.days80.toFixed(1)} days` },
-  ]
-  const topLow = [...tornado].sort((a, b) => a.lo - b.lo)[0]
-  const tips = [
-    `${topLow.label} moves the cost most: its lowest setting brings P50 to about ${usd(f.p50 + topLow.lo)}.`,
-    rateSet ? `${Math.round(chance * 100)} per cent of runs meet ${usd(target)}. Solve for budget proposes up to three parameter sets that meet it at P80.` : 'Hourly rates are placeholders. The forecast firms up once the CEO sets them.',
-  ]
+  async function storeTasks() {
+    if (!intakeId || !plan || !draft) return
+    setSaving(true); setError(null)
+    try {
+      const next = await saveTasks(intakeId, draft, plan.revision)
+      setPlan(next); setDraft(null)
+      log('Changed the build tasks', `${next.product}: ${next.tasks.length} tasks`)
+      toast(plan.request ? 'Tasks saved. The plan changed, so it left the CEO\'s list: send it again.' : 'Tasks saved. The forecast uses them now.', plan.request ? 'blue' : 'green')
+      if (plan.request) tellApprovals()
+    } catch (e) { setError(errorText(e)) }
+    setSaving(false)
+  }
 
-  const points: TradePoint[] = [
-    ...PRESETS.map((p, i) => ({ label: p.name, days: presetF[i].days50, cost: presetF[i].p50, kind: 'preset' as const })),
-    ...saved.filter((s) => s.name !== name).map((s) => ({ label: s.name, days: s.days, cost: s.p50, kind: 'saved' as const })),
-    ...(prop ? [{ label: 'AI solve', days: prop.days, cost: prop.p50, kind: 'ai' as const }] : []),
-    { label: name, days: f.days50, cost: f.p50, kind: 'current' as const },
+  async function ask() {
+    if (!intakeId || !plan) return
+    setSending(false); setSaving(true); setError(null)
+    const option = name === OWN ? 'Own settings' : name
+    try {
+      touched.current = false
+      await saveSettings(intakeId, { params, name, target, scenarios })
+      const next = await sendToCeo(intakeId, { option, note: note.trim(), baseline: f.p50, cap: f.p80, hours: f.hours80, days: f.days80, params, revision: plan.revision })
+      setPlan(next); setNote('')
+      log('Sent the plan to the CEO', `${next.product}, ${option}, cap ${usd(f.p80)}`)
+      toast('Sent to the CEO. The answer shows here and under Approvals.', 'green')
+      tellApprovals()
+    } catch (e) { setError(errorText(e)) }
+    setSaving(false)
+  }
+
+  async function recall() {
+    if (!intakeId || !plan) return
+    setSaving(true); setError(null)
+    try {
+      setPlan(await takeBack(intakeId, plan.revision))
+      log('Took the plan back from the CEO', plan.product)
+      toast('Taken back. The CEO no longer sees it under Approvals.', 'blue')
+      tellApprovals()
+    } catch (e) { setError(errorText(e)) }
+    setSaving(false)
+  }
+
+  async function record(kind: PlanDecision['decision'], why: string) {
+    if (!intakeId || !plan) return
+    touched.current = false
+    setSaving(true); setError(null)
+    try {
+      const next = await decide(intakeId, { decision: kind, option: name, reason: why, revision: plan.revision,
+        ...(kind === 'Go' ? { baseline: f.p50, cap: f.p80, hours: f.hours80, days: f.days80, params } : {}) })
+      setPlan(next); setReason('')
+      tellApprovals()
+      log(`Recorded ${kind}`, `${next.product}, ${name}${kind === 'Go' ? `, cap ${usd(f.p80)}` : `: ${why}`}`)
+      addDecision({ decision: kind === 'Go' ? `Build ${next.product} on the ${name} plan, cap ${usd(f.p80)}` : `${kind} on ${next.product}: ${why}`, options: PLANS.map((p) => p.name).join(', '), review: 'Build' })
+      toast(kind === 'Go' ? `Go recorded. Building is open, with a cap of ${usd(f.p80)}.` : `${kind} recorded.`, kind === 'No-go' ? 'red' : kind === 'Go' ? 'green' : 'blue')
+    } catch (e) { setError(errorText(e)) }
+    setSaving(false)
+  }
+
+  const crumbs = [{ label: 'Plan and Go' }, ...(plan ? [{ label: plan.product }] : [])]
+  const alert = error && <p role="alert" className="studio-error">{error}</p>
+  const progress = arriving && (
+    <>
+      <div className="gen-progress">
+        <div className="row between">
+          <span role="status" aria-live="polite"><Sparkle /> {arriving.length ? `Listing and estimating the work: ${arriving.length} tasks so far…` : 'Reading your project documents…'}</span>
+          <button className="btn btn-ghost btn-sm" onClick={() => abort.current?.abort()}>Stop</button>
+        </div>
+      </div>
+      {arriving.length > 0 && <Panel title="Tasks so far"><ol className="plan-arriving">{arriving.map((t, i) => <li key={i}><strong>{t.title}</strong> <span className="muted small">{t.area} · {PRIORITY[t.priority]} · about {n0(t.likely)} h</span></li>)}</ol></Panel>}
+    </>
+  )
+
+  if (!plan) {
+    return (
+      <Page code="S20" title="Plan and Go" crumbs={crumbs}>
+        {alert}
+        {progress || (loading ? <p className="muted late" role="status">Loading your plan…</p> : !hasBrd ? (
+          <Panel title="Write the BRD first" sub="The plan is made from it">
+            <p>There is no saved BRD for this project yet.</p>
+            <Link className="btn btn-primary" to="/define/brd">Go to the BRD</Link>
+          </Panel>
+        ) : (
+          <Panel title="How much will it cost, and do we build it?" sub="The AI lists the work, then you compare plans">
+            <p>The AI reads this project's documents and makes a list of tasks with hours. From that list you get three plans with their cost and time. The CEO then decides.</p>
+            {missing.length > 0 && <p className="disabled-reason">There is no saved {missing.join(' or ')} yet. You can continue, but the estimate will be less exact.</p>}
+            <button className="btn btn-primary" onClick={estimate} disabled={!can('edit')}>Estimate the work</button>
+          </Panel>
+        ))}
+      </Page>
+    )
+  }
+
+  const ceo = can('approve')
+  const sent = plan.request
+  const resend = !!sent && !same(sent.params, params)
+  const goBlock = saving ? 'Saving…' : locked ? 'The CEO already gave a Go.' : draft ? 'Save the tasks first.'
+    : plan.outdated ? 'A document changed. Estimate the work again first.' : ''
+  const best = plans.find((p) => p.name === RECOMMENDED)!
+  const small = plans[0], fast = plans[2]
+  const reasons = [
+    `builds ${best.f.tasks} of ${tasks.length} tasks`,
+    ...(small.f.days50 > best.f.days50 ? [`about ${n0(small.f.days50 - best.f.days50)} working days sooner than ${small.name}`] : []),
+    ...(fast.f.p80 > best.f.p80 ? [`${usd(fast.f.p80 - best.f.p80)} cheaper than ${fast.name}`] : []),
+    `${best.params.reviewRounds} review rounds to catch mistakes`,
   ]
-  const span = Math.max(1, ...tornado.map((t) => Math.max(-t.lo, t.hi)))
+  const parts = [['People', f.people], ['AI agents', f.ai], ['Servers while building', f.hosting], ['Other costs', params.otherCosts],
+    ['Safety margin', (f.people + f.ai + f.hosting + params.otherCosts) * (params.contingency / 100)]] as [string, number][]
+  const points = [...plans.map((p) => ({ label: p.name, days: p.f.days50, cost: p.f.p50, current: p.name === name })),
+    ...(plans.some((p) => p.name === name) ? [] : [{ label: name === OWN ? 'Yours' : name, days: f.days50, cost: f.p50, current: true }])]
+
+  async function downloadReport() {
+    if (!plan) return
+    setExporting(true); setError(null)
+    try {
+      const file = `${plan.product} plan and go R${plan.revision}`
+      download(await planDocument({
+        plan, name, params, target, forecast: f, plans, recommended: RECOMMENDED, reasons, points, movers, parts,
+        author: account?.title ? `${user.name}, ${account.title}` : user.name,
+        scenarios: scenarios.map((x) => ({ ...x, forecast: simulate(tasks, x.params) })), labels: { priority: PRIORITY, fit: FIT },
+      }), `${file}.docx`)
+      log('Downloaded the plan report', file)
+    } catch (e) { setError(errorText(e)) }
+    setExporting(false)
+  }
 
   return (
     <Page
       code="S20"
-      title="Plan options"
-      crumbs={[{ label: 'Invest', to: '/invest' }, { label: 'Plan options' }]}
+      title={`Plan and Go, ${plan.product}`}
+      crumbs={crumbs}
       actions={{
-        primary: { label: `Go with ${name}`, onClick: () => setTwoFactor(true), disabled: !!goReason, reason: goReason },
+        primary: ceo || locked ? { label: locked ? 'Go recorded' : `Go with ${name === OWN ? 'these settings' : name}`, onClick: () => setTwoFactor(true), disabled: !!goBlock, reason: goBlock }
+          : { label: !sent ? 'Send to the CEO' : resend ? 'Send again' : 'Sent to the CEO', onClick: () => setSending(true), disabled: !!goBlock || !editable || (!!sent && !resend),
+              reason: goBlock || (sent && !resend ? 'The CEO has it. Wait for the answer.' : undefined) },
         secondary: [
-          { label: 'Save scenario', onClick: () => { setSaveName(name.startsWith('AI solve') || saved.some((s) => s.name === name) ? `Scenario ${String.fromCharCode(65 + saved.length)}` : name); setSaveOpen(true) } },
-          { label: 'Pivot', onClick: () => setPending('Pivot'), disabled: !!goReason, reason: goReason },
+          { label: exporting ? 'Preparing…' : 'Download report', onClick: downloadReport, disabled: exporting || !!draft || !!arriving, reason: draft ? 'Save the tasks first.' : undefined },
+          { label: 'Estimate again', onClick: estimate, disabled: !editable, reason: locked ? 'Locked by the Go. The CEO can record a Pivot.' : undefined },
+          ...(ceo ? [{ label: 'Pivot', onClick: () => setAsking('Pivot'), disabled: saving }] : sent ? [{ label: 'Take back', onClick: recall, disabled: saving }] : []),
         ],
-        escalate: { label: 'No-go', onClick: () => setPending('No-go'), disabled: !!goReason, reason: goReason },
+        ...(ceo ? { escalate: { label: 'No-go', onClick: () => setAsking('No-go'), disabled: saving } } : {}),
       }}
-      keyFigures={keyFigures}
-      tips={tips}
-      tipsBasis={`Tips are drawn from the live simulation and ${BASIS}.`}
+      keyFigures={arriving ? undefined : [
+        { label: 'Likely cost', value: usd(f.p50), tone: 'blue' },
+        { label: 'Safe cost', value: usd(f.p80), tone: target && f.p80 > target ? 'amber' : 'green', trend: '8 in 10 builds cost less' },
+        { label: 'Working days', value: `${n0(f.days50)} to ${n0(f.days80)}`, tone: 'grey' },
+        { label: 'People hours', value: n0(f.hours), tone: 'grey' },
+        ...(target ? [{ label: 'Chance within budget', value: `${Math.round(f.chance(target) * 100)}%`, tone: f.chance(target) >= 0.8 ? 'green' as const : 'amber' as const }] : []),
+      ]}
     >
-      <div className="v3-grid v3-plan">
-        <Panel id="s20-params" title="Parameters" sub={name}>
-          {PARAM_DEFS.map((d) => {
-            const v = params[d.key]
-            const placeholder = d.key === 'hourlyRate' && !rateSet
-            return (
-              <div key={d.key} className="v3-param">
-                <div className="v3-param-head">
-                  <label htmlFor={`p-${d.key}`}>{d.label}</label>
-                  <output htmlFor={`p-${d.key}`} className={placeholder ? 'placeholder' : ''}>{d.fmt(v)}</output>
-                </div>
-                <input id={`p-${d.key}`} type="range" min={d.min} max={d.max} step={d.step} value={v} aria-valuetext={d.fmt(v)} onChange={(e) => setParam(d.key, Number(e.target.value))} />
-                {placeholder ? (
-                  <div className="hint warn">Placeholder until the CEO sets rates.{can('approve') && <> <button className="link-btn" onClick={() => { setRateSet(true); log('Confirmed hourly rate', `${usd(v)} per hour`) }}>Confirm {usd(v)}</button></>}</div>
-                ) : d.hint ? <div className="hint">{d.hint}</div> : null}
-              </div>
-            )
-          })}
-          <div className="mt">
-            <Field label="Target budget, USD" htmlFor="s20-target">
-              <input id="s20-target" className="input" inputMode="numeric" value={targetText} onChange={(e) => setTargetText(e.target.value)} />
-            </Field>
-            <button className="btn btn-ai btn-block mt" onClick={runSolve}><Sparkle /> Solve for budget</button>
-          </div>
-        </Panel>
-
+      {alert}
+      {progress || (
         <div className="stack">
-          <Panel id="s20-spend" title={`Predicted spend, ${name}`} sub={`${n0(f.runs)} simulated runs`} badge={<Badge tone="blue">Updates as you move</Badge>}>
-            <SpendChart f={f} target={target} />
-          </Panel>
+          {decision && (
+            <section className={`card plan-decision ${decision.decision === 'Go' ? 'go' : ''}`}>
+              <p><Badge tone={TONE[decision.decision]}>{decision.decision}</Badge> <strong>{decision.by}</strong>, {dayText(decision.at)}, on {decision.option}{decision.reason && `: ${decision.reason}`}</p>
+              {decision.decision === 'Go' && <p>Baseline {usd(decision.baseline!)}, <strong>cap {usd(decision.cap!)}</strong>, up to {n0(decision.hours!)} hours and {n0(decision.days!)} working days. <Link to="/build">Building is open</Link>. The plan is locked; the CEO can record a Pivot to change it.</p>}
+            </section>
+          )}
+          {plan.outdated && <div className="desktop-offer"><span><strong>A project document changed after this estimate.</strong> {locked ? 'The CEO can record a Pivot to plan again.' : 'Estimate the work again to bring it up to date.'}</span></div>}
 
-          {solved && (
-            <AiPanel title={proposals.length ? `Solve for ${usd(target)} at P80` : `No set meets ${usd(target)} at P80`} className="v3-solve">
-              {prop ? (
-                <>
-                  {proposals.length > 1 && (
-                    <div className="row" role="tablist" aria-label="AI options">
-                      {proposals.map((_, i) => <button key={i} role="tab" aria-selected={i === propIdx} className={`v3-tool ${i === propIdx ? 'on' : ''}`} onClick={() => setPropIdx(i)}>Option {i + 1}</button>)}
-                    </div>
-                  )}
-                  <table>
-                    <thead><tr><th scope="col">Change</th><th scope="col">From</th><th scope="col">To</th><th scope="col">P80 effect</th></tr></thead>
-                    <tbody>
-                      {prop.changes.map((c) => <tr key={c.label}><td>{c.label}</td><td>{c.from}</td><td>{c.to}</td><td>{c.effect <= 0 ? '' : '+'}{n0(c.effect)}</td></tr>)}
-                    </tbody>
-                  </table>
-                  <p>Result: P50 {usd(prop.p50)}, P80 {usd(prop.p80)}, {prop.days.toFixed(1)} days, {Math.round(prop.chance * 100)} per cent chance within target.</p>
-                  <p>Trade-offs: {prop.tradeoffs.join('; ')}.</p>
-                  <p className="muted small">Basis: {BASIS}; 1,000 simulated runs.{!rateSet ? ' Hourly rate is a placeholder.' : ''}</p>
-                  <div className="ai-actions">
-                    <button className="btn btn-ai" onClick={() => applyProposal(prop, propIdx)}>Apply to sliders</button>
-                    <button className="btn btn-secondary" onClick={() => saveScenario(`AI solve ${propIdx + 1}`, prop.params, 'AI solve')}>Save as scenario</button>
-                    <button className="btn btn-secondary" onClick={() => rejectProposal(propIdx)}>Reject</button>
-                    {proposals.length > 1 && <button className="btn btn-ghost" onClick={() => setPropIdx((propIdx + 1) % proposals.length)}>Other options</button>}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p>No parameter set within the allowed ranges meets {usd(target)} at P80.{solved.closest && ` The closest reaches P80 ${usd(solved.closest.p80)} with scope ${SCOPE_LEVELS[solved.closest.params.scope]}.`}</p>
-                  <p className="muted small">Basis: {BASIS}. Raise the target or change scope on S09 to widen the ranges.</p>
-                  <div className="ai-actions"><button className="btn btn-ghost" onClick={() => setSolved(null)}>Dismiss</button></div>
-                </>
-              )}
-            </AiPanel>
+          {!locked && (
+            <p className="plan-next" role="status">
+              {ceo ? (sent ? <><strong>{sent.by} asks you to approve the {sent.option} plan</strong>, up to {usd(sent.cap)}. <Link to={`/inbox?plan=${plan.intake_id}`}>Answer it under Approvals</Link>, or change the settings here and decide yourself.</>
+                : goBlock ? <><strong>Go is not available yet.</strong> {goBlock}</> : <><strong>You decide.</strong> Choose a plan, then press Go, No-go or Pivot at the top.</>)
+                : sent ? <><strong>The CEO has your {sent.option} plan</strong>, up to {usd(sent.cap)}, since {dayText(sent.at)}. {resend ? 'You changed the settings after that. Press Send again if the CEO should see the new ones.' : 'The answer shows here. If you change the tasks, send it again.'}</>
+                : goBlock ? <><strong>You cannot send it yet.</strong> {goBlock}</>
+                : <><strong>{name === OWN ? 'Your own settings are' : `The ${name} plan is`} chosen.</strong> Next, press Send to the CEO at the top.</>}
+            </p>
           )}
 
-          <div className="grid g-2">
-            <Panel id="s20-trade" title="Cost against timeline" sub="USD, P50">
-              <TradeChart points={points} target={target} />
-            </Panel>
-            <Panel id="s20-drivers" title="What moves the cost" sub="USD, P50">
-              <div role="list" aria-label="Cost drivers">
-                {tornado.map((t) => (
-                  <div key={t.label} className="v3-tornado-row" role="listitem" aria-label={`${t.label}: lowers P50 by up to ${usd(-t.lo)}, raises it by up to ${usd(t.hi)}`}>
-                    <span>{t.label}</span>
-                    <span className="v3-tornado-bar">
-                      <span className="lo" style={{ width: `${(-t.lo / span) * 50}%` }} />
-                      <span className="hi" style={{ width: `${(t.hi / span) * 50}%` }} />
-                      <span className="mid" />
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <p className="muted small" style={{ textAlign: 'center' }}>lower cost | higher cost</p>
-            </Panel>
+          <div className="plan-cards" role="group" aria-label="Plans">
+            {plans.map((p) => (
+              <button key={p.name} type="button" className={`plan-card ${name === p.name ? 'on' : ''}`} aria-pressed={name === p.name} disabled={!editable} onClick={() => change(p.params)}>
+                <span className="row between"><strong className="plan-name">{p.name}</strong>{p.name === RECOMMENDED && <Badge tone="green">Recommended</Badge>}</span>
+                <span className="plan-cost">{usd(p.f.p50)}</span>
+                <span className="muted small">Safe cost {usd(p.f.p80)}</span>
+                <span><strong>{n0(p.f.days50)}</strong> working days · <strong>{p.f.tasks}</strong> tasks</span>
+                <span className="muted small">{p.note}</span>
+              </button>
+            ))}
           </div>
+          <p className="small muted">Why {RECOMMENDED}: {reasons.join('; ')}. <strong>Likely cost</strong> is the middle of {n0(f.runs)} simulated builds. <strong>Safe cost</strong> is what 8 in 10 of them stay under, and it becomes the spending cap.</p>
 
-          <Panel id="s20-spread" title={`Spread of ${n0(f.runs)} runs`} sub={`${Math.round(chance * 100)}% within ${usd(target)}`}>
-            <Histogram f={f} target={target} />
-          </Panel>
-        </div>
-
-        <div className="stack">
-          <Panel id="s20-scenarios" title="Scenarios">
-            {PRESETS.map((p, i) => (
-              <button key={p.name} type="button" className="v3-scenario" onClick={() => load(p.name, p.params)}>
-                <span><strong>{p.name}</strong><br /><span className="muted small">{usd(presetF[i].p50)}, {Math.round(presetF[i].days50)} days, {p.note}</span></span>
-                {p.recommended && <Badge tone="green">Recommended</Badge>}
-              </button>
-            ))}
-            {saved.map((s) => (
-              <button key={s.id} type="button" className="v3-scenario" onClick={() => load(s.name, s.params)}>
-                <span><strong>{s.name}{s.source === 'yours' ? ', yours' : ''}</strong><br /><span className="muted small">P50 {n0(s.p50)}, P80 {n0(s.p80)}, {s.days.toFixed(1)} days</span></span>
-                <Badge tone={s.source === 'AI solve' ? 'violet' : 'blue'}>{s.source === 'AI solve' ? 'AI, saved' : 'Saved'}</Badge>
-              </button>
-            ))}
-            {prop && (
-              <div className="v3-scenario" style={{ cursor: 'default' }}>
-                <span><strong>AI solve</strong><br /><span className="muted small">P80 {n0(prop.p80)}, {prop.days.toFixed(1)} days</span></span>
-                <Badge tone="violet">Proposed</Badge>
+          <div className="plan-grid">
+            <Panel id="s20-params" title="Try your own settings" sub={name}>
+              {PARAMS.map((d) => (
+                <div key={d.key} className="v3-param">
+                  <div className="v3-param-head"><label htmlFor={`p-${d.key}`}>{d.label}</label><output htmlFor={`p-${d.key}`}>{d.fmt(params[d.key])}</output></div>
+                  <input id={`p-${d.key}`} type="range" min={d.min} max={d.max} step={d.step} value={params[d.key]} disabled={!editable} aria-valuetext={d.fmt(params[d.key])} onChange={(e) => change({ [d.key]: Number(e.target.value) })} />
+                  <div className="hint">{d.key === 'hourlyRate' ? <>Upwork's median for full-stack developers is <a href={UPWORK.url} target="_blank" rel="noreferrer">USD {UPWORK.median}</a>, usually {UPWORK.low} to {UPWORK.high}</> : d.hint}</div>
+                </div>
+              ))}
+              <Field label="Other costs, USD" htmlFor="s20-other"><input id="s20-other" className="input" inputMode="numeric" disabled={!editable} value={params.otherCosts || ''} placeholder="0" onChange={(e) => change({ otherCosts: Math.min(Number(e.target.value.replace(/[^\d.]/g, '')) || 0, 1e7) })} /></Field>
+              <Field label="Budget, USD (optional)" htmlFor="s20-target"><input id="s20-target" className="input" inputMode="numeric" disabled={!editable} value={targetText} placeholder="No limit" onChange={(e) => { touched.current = true; setWays(null); setTargetText(e.target.value) }} /></Field>
+              <div className="btn-row mt">
+                <button className="btn btn-secondary btn-sm" disabled={!target || !editable} title={target ? undefined : 'Enter a budget first.'} onClick={() => setWays({ target: target!, ...waysToMeet(tasks, params, target!) })}>Find ways to meet it</button>
+                <button className="btn btn-secondary btn-sm" disabled={!editable || name !== OWN || scenarios.length >= 20} title={name === OWN ? undefined : `This is already the ${name} plan.`} onClick={() => setNaming('')}>Save these settings</button>
               </div>
-            )}
-            <p className="muted small mt">Standard is recommended: lowest cost per verified requirement. Saved scenarios stay listed.</p>
-          </Panel>
-
-          <Panel id="s20-basis" title="Basis of this forecast">
-            <ul className="list-plain">
-              <li className="list-row"><span>Past builds</span><strong>14</strong></li>
-              <li className="list-row"><span>Token prices</span><strong>1 Dec 2026</strong></li>
-              <li className="list-row"><span>Human hours</span><strong>{n0(f.hours)} h</strong></li>
-              <li className="list-row"><span>Tokens</span><strong>{usd(f.tokens)}</strong></li>
-              <li className="list-row"><span>Infrastructure</span><strong>{usd(f.infra)}</strong></li>
-              <li className="list-row"><span>Hourly rate</span>{rateSet ? <strong>{usd(params.hourlyRate)}</strong> : <Badge tone="amber">Placeholder</Badge>}</li>
-            </ul>
-            <p className="muted small mt">After G3 the forecast is recalculated daily from actuals.</p>
-          </Panel>
-
-          {planDecision && (
-            <Panel id="s20-decision" title="Decision recorded">
-              <p><Badge tone={planDecision.decision === 'Go' ? 'green' : planDecision.decision === 'Pivot' ? 'amber' : 'red'}>{planDecision.decision}</Badge> on {planDecision.option}</p>
-              {planDecision.decision === 'Go' && (
-                <ul className="list-plain mt">
-                  {decided && <li className="list-row"><span>Cost baseline, P50</span><strong>{usd(decided.p50)}</strong></li>}
-                  {planDecision.cap !== undefined && <li className="list-row"><span>Cost cap, P80</span><strong>{usd(planDecision.cap)}</strong></li>}
-                  {decided && <li className="list-row"><span>Token cap</span><strong>{usd(decided.tokens)}</strong></li>}
-                  {decided && <li className="list-row"><span>Hours cap</span><strong>{n0(decided.hours)} hours</strong></li>}
-                  {decided && <li className="list-row"><span>Timeline, P80</span><strong>{decided.days.toFixed(1)} days</strong></li>}
-                  <li className="list-row"><span>Build tasks</span><Badge tone="green">Unblocked, G3 passed</Badge></li>
+              {scenarios.length > 0 && (
+                <ul className="list-plain mt small" aria-label="Saved settings">
+                  {scenarios.map((s) => <li key={s.name} className="list-row"><button className="link-btn" disabled={!editable} onClick={() => change(s.params)}>{s.name}</button>
+                    <button className="link-btn" disabled={!editable} aria-label={`Remove ${s.name}`} onClick={() => { touched.current = true; setScenarios(scenarios.filter((x) => x.name !== s.name)) }}>×</button></li>)}
                 </ul>
               )}
             </Panel>
-          )}
-        </div>
-      </div>
 
-      <SecondFactorModal open={twoFactor} action={`Go on ${name}: baseline ${usd(f.p50)}, cap ${usd(f.p80)}`} onClose={() => setTwoFactor(false)} onVerified={go} />
-      <Modal open={saveOpen} title="Save scenario" onClose={() => setSaveOpen(false)}>
-        <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!saveName.trim()) return; saveScenario(saveName.trim(), params, 'yours'); setName(saveName.trim()); setSaveOpen(false) }}>
-          <Field label="Scenario name" htmlFor="sc-name"><input id="sc-name" className="input" value={saveName} onChange={(e) => setSaveName(e.target.value)} /></Field>
-          <p className="muted small">P50 {usd(f.p50)}, P80 {usd(f.p80)}, {f.days50.toFixed(1)} days.</p>
-          <div className="btn-row">
-            <button type="submit" className="btn btn-primary" disabled={!saveName.trim()}>Save</button>
-            <button type="button" className="btn btn-secondary" onClick={() => setSaveOpen(false)}>Cancel</button>
+            <div className="stack">
+              {ways && (
+                <Panel title={ways.ways.length ? `Ways to stay within ${usd(ways.target)}` : f.p80 <= ways.target ? 'You are already within the budget' : `No way to stay within ${usd(ways.target)}`} sub="Calculated, not decided by AI">
+                  {ways.ways.length ? ways.ways.map((w, i) => (
+                    <div key={i} className="plan-way">
+                      <div><strong>Safe cost {usd(w.forecast.p80)}</strong>, {n0(w.forecast.days50)} working days
+                        <ul className="small">{w.changes.map((c) => <li key={c.label}>{c.label}: {c.from} → {c.to}</li>)}</ul></div>
+                      <button className="btn btn-secondary btn-sm" disabled={!editable} onClick={() => { change(w.params); toast('Settings applied. Nothing is decided until the CEO gives a Go.', 'blue') }}>Use this</button>
+                    </div>
+                  )) : f.p80 <= ways.target ? <p>The safe cost is {usd(f.p80)}.</p> : <p>The lowest safe cost with these settings nearby is about {usd(ways.closest)}. Raise the budget, or mark more tasks as Could below.</p>}
+                </Panel>
+              )}
+              <Panel id="s20-spend" title="Money spent over time" sub="From the best to the safe case, with the likely case as the line"><SpendChart f={f} target={target} /></Panel>
+              <div className="grid g-2">
+                <Panel id="s20-parts" title="Where the money goes" sub="Average">
+                  <ul className="list-plain">
+                    {parts.map(([k, v]) => <li key={k} className="list-row"><span>{k}</span><strong>{usd(v)}</strong></li>)}
+                  </ul>
+                </Panel>
+                <Panel id="s20-trade" title="Cost against time" sub="Likely cost">
+                  <TradeChart points={points} />
+                </Panel>
+              </div>
+              <div className="grid g-2">
+                <Panel id="s20-drivers" title="What changes the cost most" sub="Moving one slider from end to end">
+                  <div role="list">
+                    {movers.map((m) => (
+                      <div key={m.label} className="v3-tornado-row" role="listitem" aria-label={`${m.label}: up to ${usd(-m.lo)} less or ${usd(m.hi)} more`}>
+                        <span>{m.label}</span>
+                        <span className="v3-tornado-bar"><span className="lo" style={{ width: `${(-m.lo / span) * 50}%` }} /><span className="hi" style={{ width: `${(m.hi / span) * 50}%` }} /><span className="mid" /></span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="muted small" style={{ textAlign: 'center' }}>cheaper | dearer</p>
+                </Panel>
+                <Panel id="s20-spread" title={`${n0(f.runs)} simulated builds`} sub={target ? 'Green is within the budget' : 'Green is within the safe cost'}><Histogram f={f} target={target} /></Panel>
+              </div>
+            </div>
           </div>
+
+          <TaskList tasks={tasks} scope={params.scope} editable={editable} saving={saving} dirty={!!draft} onChange={setDraft} onSave={storeTasks} onUndo={() => setDraft(null)} />
+          {plan.uncovered.length > 0 && !draft && <p className="disabled-reason">No task covers {plan.uncovered.join(', ')}. Add a task or estimate again.</p>}
+
+          <Panel id="s20-basis" title="What this is based on" sub={`Estimated by ${plan.model} from the ${plan.sources.join(', ')}, ${dayText(plan.updated_at)}`}>
+            <div className="stack">
+              <p>{plan.summary}</p>
+              <p className="disabled-reason">There are no finished GACT builds to compare with yet, so the hours are the AI's estimate and the rates below are assumptions. Check them before a Go.</p>
+              <div className="grid g-2">
+                <div><h3>Assumed about the work</h3><ul>{plan.assumptions.map((a, i) => <li key={i}>{a}</li>)}</ul></div>
+                <div><h3>Assumed in the calculation</h3><ul>
+                  {assumptions().map((a) => <li key={a}>{a}</li>)}
+                </ul></div>
+              </div>
+              <h3>Risks</h3>
+              <DataTable rowKey={(r) => r.risk} rows={plan.risks} columns={[{ key: 'r', header: 'Risk', primary: true, render: (r) => r.risk }, { key: 'e', header: 'Effect', render: (r) => r.effect }, { key: 'm', header: 'What to do', render: (r) => r.mitigation }]} />
+              {plan.paid_services.length > 0 && <><h3>Services that may cost money</h3><p className="small muted">Prices are not included. Confirm them with the supplier and add them under Other costs.</p><ul>{plan.paid_services.map((s) => <li key={s.name}><strong>{s.name}:</strong> {s.why}</li>)}</ul></>}
+              {plan.decisions.length > 1 && <><h3>Decisions so far</h3><ul>{[...plan.decisions].reverse().map((d, i) => <li key={i}><Badge tone={TONE[d.decision]}>{d.decision}</Badge> {d.by}, {dayText(d.at)}, on {d.option}{d.reason && `: ${d.reason}`}</li>)}</ul></>}
+            </div>
+          </Panel>
+        </div>
+      )}
+
+      <SecondFactorModal open={twoFactor} action={`Go on ${plan.product} with ${name === OWN ? 'your own settings' : `the ${name} plan`}: likely ${usd(f.p50)}, spending cap ${usd(f.p80)}, about ${n0(f.days50)} working days`} onClose={() => setTwoFactor(false)} onVerified={() => { setTwoFactor(false); void record('Go', '') }} />
+      <Modal open={asking !== null} title={asking === 'Pivot' ? 'Pivot: change the plan first' : 'No-go: do not build this'} onClose={() => setAsking(null)}>
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!reason.trim() || !asking) return; setAsking(null); void record(asking, reason.trim()) }}>
+          <Field label="Reason" htmlFor="s20-reason"><textarea id="s20-reason" className="input" rows={4} maxLength={2000} value={reason} onChange={(e) => setReason(e.target.value)} required /></Field>
+          <div className="btn-row"><button type="submit" className="btn btn-primary" disabled={!reason.trim()}>Record {asking}</button><button type="button" className="btn btn-secondary" onClick={() => setAsking(null)}>Cancel</button></div>
         </form>
       </Modal>
-      <Modal open={pending !== null} title={`${pending ?? ''} with reason`} onClose={() => setPending(null)}>
-        <form className="stack" onSubmit={(e) => {
-          e.preventDefault()
-          if (!reason.trim() || !pending) return
-          setPlanDecision({ option: name, decision: pending })
-          toast(`${pending} recorded.`, pending === 'No-go' ? 'red' : 'blue')
-          setPending(null)
-          setReason('')
-        }}>
-          <Field label="Reason" htmlFor="s20-reason"><textarea id="s20-reason" className="input" rows={4} value={reason} onChange={(e) => setReason(e.target.value)} required /></Field>
-          <div className="btn-row">
-            <button type="submit" className="btn btn-primary" disabled={!reason.trim()}>Record {pending}</button>
-            <button type="button" className="btn btn-secondary" onClick={() => setPending(null)}>Cancel</button>
-          </div>
+      <Modal open={sending} title="Send to the CEO" onClose={() => setSending(false)}>
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); void ask() }}>
+          <p>You ask the CEO to approve {name === OWN ? 'your own settings' : `the ${name} plan`}: likely <strong>{usd(f.p50)}</strong>, not more than <strong>{usd(f.p80)}</strong>, about {n0(f.days50)} working days.</p>
+          <Field label="Message (optional)" htmlFor="s20-note"><textarea id="s20-note" className="input" rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why this plan is the right one" /></Field>
+          <div className="btn-row"><button type="submit" className="btn btn-primary">Send</button><button type="button" className="btn btn-secondary" onClick={() => setSending(false)}>Cancel</button></div>
+        </form>
+      </Modal>
+      <Modal open={naming !== null} title="Save these settings" onClose={() => setNaming(null)}>
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); const n = naming?.trim(); if (!n) return; touched.current = true; setScenarios([...scenarios.filter((s) => s.name !== n), { name: n, params, source: 'yours' }]); setNaming(null); toast(`${n} saved.`) }}>
+          <Field label="Name" htmlFor="s20-name"><input id="s20-name" className="input" maxLength={80} value={naming ?? ''} onChange={(e) => setNaming(e.target.value)} /></Field>
+          <div className="btn-row"><button type="submit" className="btn btn-primary" disabled={!naming?.trim() || [OWN, ...PLANS.map((p) => p.name)].includes(naming.trim())}>Save</button><button type="button" className="btn btn-secondary" onClick={() => setNaming(null)}>Cancel</button></div>
         </form>
       </Modal>
     </Page>
+  )
+}
+
+/** The estimated tasks, for a person to correct. The forecast follows the changes at once; Save keeps them. */
+function TaskList({ tasks, scope, editable, saving, dirty, onChange, onSave, onUndo }: {
+  tasks: Task[]; scope: number; editable: boolean; saving: boolean; dirty: boolean; onChange: (t: Task[]) => void; onSave: () => void; onUndo: () => void
+}) {
+  const included = new Set(inScope(tasks, scope).map((t) => t.id))
+  const edit = (id: string, patch: Partial<Task>) => onChange(tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)))
+  const hours = (id: string, key: 'low' | 'likely' | 'high', text: string) => edit(id, { [key]: Math.min(Math.max(Number(text) || 0.5, 0.5), 400) })
+  const wrong = tasks.some((t) => !t.title.trim() || t.low > t.likely || t.likely > t.high)
+  return (
+    <Panel id="s20-tasks" title={`The work: ${tasks.length} tasks`} sub={`Hours are for one skilled developer without AI help. Greyed tasks are left out of "${SCOPES[scope]}".`}>
+      <div className="table-wrap">
+        <table className="data-table plan-tasks">
+          <thead><tr><th scope="col">Task</th><th scope="col">Priority</th><th scope="col">Best h</th><th scope="col">Likely h</th><th scope="col">Worst h</th><th scope="col">AI can do it</th><th scope="col">For</th><th scope="col"><span className="sr-only">Remove</span></th></tr></thead>
+          <tbody>
+            {tasks.map((t) => (
+              <tr key={t.id} className={included.has(t.id) ? '' : 'left-out'}>
+                <td data-label="Task" className="primary"><input className="input" aria-label={`${t.id} title`} value={t.title} maxLength={160} disabled={!editable} onChange={(e) => edit(t.id, { title: e.target.value })} /><span className="muted small">{t.id} · {t.area}{t.detail && ` · ${t.detail}`}</span></td>
+                <td data-label="Priority"><select className="input" aria-label={`${t.id} priority`} value={t.priority} disabled={!editable} onChange={(e) => edit(t.id, { priority: e.target.value as Task['priority'] })}>{Object.entries(PRIORITY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>
+                {(['low', 'likely', 'high'] as const).map((k) => <td key={k} data-label={k === 'low' ? 'Best h' : k === 'likely' ? 'Likely h' : 'Worst h'}><input className="input num" type="number" min={0.5} max={400} step={0.5} aria-label={`${t.id} ${k} hours`} value={t[k]} disabled={!editable} onChange={(e) => hours(t.id, k, e.target.value)} /></td>)}
+                <td data-label="AI can do it"><select className="input" aria-label={`${t.id} suits AI`} value={t.agent_fit} disabled={!editable} onChange={(e) => edit(t.id, { agent_fit: e.target.value as Task['agent_fit'] })}>{Object.entries(FIT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>
+                <td data-label="For" className="small plan-for">{t.requirements.length ? t.requirements.map((r) => <span key={r}>{r}</span>) : 'Everything'}</td>
+                <td><button className="link-btn" disabled={!editable || tasks.length === 1} aria-label={`Remove ${t.title}`} onClick={() => onChange(tasks.filter((x) => x.id !== t.id).map((x) => ({ ...x, depends_on: x.depends_on.filter((d) => d !== t.id) })))}>Remove</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="btn-row mt">
+        <button className="btn btn-secondary btn-sm" disabled={!editable || tasks.length >= 80} onClick={() => onChange([...tasks, { id: `N${Date.now()}`, title: 'New task', detail: '', area: 'Added by hand', priority: 'M', low: 2, likely: 4, high: 8, agent_fit: 'medium', requirements: [], depends_on: [] }])}>+ Add task</button>
+        {dirty && <><button className="btn btn-primary btn-sm" onClick={onSave} disabled={saving || wrong} title={wrong ? 'Give every task a name, and hours from best to worst.' : undefined}>{saving ? 'Saving…' : 'Save tasks'}</button><button className="btn btn-ghost btn-sm" onClick={onUndo} disabled={saving}>Undo changes</button><span className="small muted">{wrong ? 'Hours must go from best to worst.' : 'The figures above already use these changes.'}</span></>}
+      </div>
+    </Panel>
   )
 }

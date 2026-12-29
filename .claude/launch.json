@@ -2,10 +2,16 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "gact-dev",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
-      "port": 5173
+      "name": "gact-api-test",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-c", "import os, runpy; os.environ['PORT'] = '8011'; runpy.run_path('Gact backend/dev_server.py', run_name='__main__')"],
+      "port": 8011
+    },
+    {
+      "name": "gact-dev-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["-e", "process.env.VITE_API_URL = 'http://127.0.0.1:8011'; process.chdir('Gact frontend'); require('child_process').spawn('npx', ['vite', '--port', '5183', '--strictPort'], { stdio: 'inherit', shell: true })"],
+      "port": 5183
     }
   ]
 }
