@@ -5,7 +5,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from api.auth import router as auth_router
-from api.gact_auth import router as gact_auth_router
+from api.gact_auth import APP_ENV, router as gact_auth_router
 from api.gact_db import init_gact_db, keep_ready
 from api.gact_intake import router as gact_intake_router
 from api import gcom_outside
@@ -37,7 +37,9 @@ async def lifespan(_app: FastAPI):
         watcher.cancel()
 
 
-app = FastAPI(title="GACT API", lifespan=lifespan)
+DEVELOPMENT = APP_ENV == "development"
+# The API description pages are for development only.
+app = FastAPI(title="GACT API", lifespan=lifespan, **({} if DEVELOPMENT else {"docs_url": None, "redoc_url": None, "openapi_url": None}))
 
 app.add_middleware(
     CORSMiddleware,
@@ -56,7 +58,9 @@ SVG_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # Include routers
-app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
+if DEVELOPMENT:
+    # The older GINFINIA sign-in. GACT does not use it, and its codes can be read from its own answer: never put it online.
+    app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(gact_auth_router, prefix="/api/gact/auth", tags=["GACT sign-in"])
 app.include_router(gact_intake_router, prefix="/api/gact/intakes", tags=["GACT intake"])
 app.include_router(express_brd_router, prefix="/api/gact/brd", tags=["Express BRD"])
@@ -73,7 +77,7 @@ app.include_router(gcom_mail_router, prefix="/api/gact/mail", tags=["GCOM inbox"
 
 @app.get("/")
 async def root():
-    return {"message": "Welcome to GINFINIA API - MongoDB Edition"}
+    return {"message": "GACT API"}
 
 if __name__ == "__main__":
     import uvicorn

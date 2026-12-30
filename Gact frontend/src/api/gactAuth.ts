@@ -1,8 +1,8 @@
 // Client for the GACT sign-in API (Gact backend/api/gact_auth.py).
-// Base URL comes from VITE_API_URL; the backend runs on port 8001 by default.
+// Base URL comes from VITE_API_URL. Without it: port 8001 while developing, and online the same site that serves the app.
 import { forgetAll, viaCache } from './cache'
 
-export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://127.0.0.1:8001'
+export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || (import.meta.env.DEV ? 'http://127.0.0.1:8001' : '')
 export const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || ''
 
 export type AccountType = 'staff' | 'client' | 'developer'

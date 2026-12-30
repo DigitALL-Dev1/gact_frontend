@@ -56,8 +56,9 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_WORKSPACE_DOMAINS = {d.strip().lower() for d in os.getenv("GOOGLE_WORKSPACE_DOMAINS", "greendigitall.com").split(",") if d.strip()}
 GOOGLE_AUTO_PROVISION = os.getenv("GOOGLE_AUTO_PROVISION", "true").strip().lower() in ("1", "true", "yes")
 
-if SECRET_KEY == "testing-key-gx1" and APP_ENV != "development":
-    logger.warning("gact.auth.weak_secret: set SECRET_KEY before deploying")
+# Whoever knows this key can sign in as anyone, so the API does not start online with the one from the code or a short one.
+if APP_ENV != "development" and (SECRET_KEY == "testing-key-gx1" or len(SECRET_KEY) < 32):
+    raise RuntimeError("SECRET_KEY is not safe. Put a new one in .env: python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
 
 # One message for unknown accounts, wrong passwords and accounts of another type (FR-AUT-02).
 BAD_CREDENTIALS = "That ID and password do not match. Check them and try again."

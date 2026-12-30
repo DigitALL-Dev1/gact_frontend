@@ -1,6 +1,6 @@
 # GACT backend
 
-FastAPI service. The GACT sign-in API is in `api/gact_auth.py`; the older GINFINIA auth in `api/auth.py` is unchanged.
+FastAPI service. The GACT sign-in API is in `api/gact_auth.py`; the older GINFINIA auth in `api/auth.py` is only served in development (`APP_ENV=development`). Online, copy `.env.example` to `.env` and fill it in.
 
 ## Run
 
@@ -8,7 +8,7 @@ FastAPI service. The GACT sign-in API is in `api/gact_auth.py`; the older GINFIN
 pip install -r requirements-dev.txt
 python dev_server.py            # in-memory database, demo accounts, codes shown on screen
 python dev_server.py --atlas    # the GACT database in MongoDB and SMTP from .env; codes are emailed
-python main.py                  # real settings from .env
+python main.py                  # real settings from .env, as online: needs a safe SECRET_KEY
 python -m pytest tests -q       # tests, in memory
 ```
 

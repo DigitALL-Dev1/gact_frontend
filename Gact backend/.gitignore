@@ -2,6 +2,8 @@
 
 # Local credentials
 /.env
+/.env.*
+!/.env.example
 
 # Generated Python artifacts
 __pycache__/

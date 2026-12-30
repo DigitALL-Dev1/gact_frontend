@@ -80,64 +80,6 @@ def send_email(to_email: str, subject: str, body: str):
         logger.error("auth.email.failed: %s (host=%s port=%s)", type(exc).__name__, SMTP_HOST, SMTP_PORT)
         raise HTTPException(status_code=503, detail="Unable to send the email. Please try again or contact your administrator.") from exc
 
-async def init_db():
-    """Initialize MongoDB collections and create indexes"""
-    # Create unique index on email field
-    await users_collection.create_index("email", unique=True)
-    
-    # Seed mock users if collection is empty
-    count = await users_collection.count_documents({})
-    if count == 0:
-        def hash_password(password: str) -> str:
-            salt = bcrypt.gensalt()
-            hashed = bcrypt.hashpw(password.encode('utf-8'), salt)
-            return hashed.decode('utf-8')
-            
-        mock_users = [
-            {
-                "_id": "user-1",
-                "name": "Admin User",
-                "email": "admin@gx1.com",
-                "password_hash": hash_password("admin123"),
-                "role": "admin",
-                "subscription_plan": "premium",
-                "is_active": True,
-                "created_at": datetime.utcnow()
-            },
-            {
-                "_id": "user-2",
-                "name": "External Consultant",
-                "email": "consultant@gx1.com",
-                "password_hash": hash_password("consultant123"),
-                "role": "consultant",
-                "subscription_plan": "free",
-                "is_active": True,
-                "created_at": datetime.utcnow()
-            },
-            {
-                "_id": "user-3",
-                "name": "Standard User",
-                "email": "user@gx1.com",
-                "password_hash": hash_password("user123"),
-                "role": "user",
-                "subscription_plan": "free",
-                "is_active": True,
-                "created_at": datetime.utcnow()
-            },
-            {
-                "_id": "user-4",
-                "name": "Zain Israr",
-                "email": "zain.israr@greendigitall.com",
-                "password_hash": hash_password("zain123"),
-                "role": "admin",
-                "subscription_plan": "premium",
-                "is_active": True,
-                "created_at": datetime.utcnow()
-            }
-        ]
-        await users_collection.insert_many(mock_users)
-        print("Mock users seeded successfully")
-
 # JWT Configuration
 SECRET_KEY = os.getenv("SECRET_KEY", "testing-key-gx1")
 ALGORITHM = "HS256"
