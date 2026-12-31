@@ -137,3 +137,5 @@ select.input.gov-select { appearance: none; -webkit-appearance: none; padding-ri
 .gov-row.has-error .gov-select { border-color: var(--red-fg); }
 .obj-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--nav-active-bg); }
 .obj-summary .obj-meta { flex: 1; white-space: normal; }
+
+.intake-draft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 10px 14px; border-radius: 12px; background: var(--blue-bg); color: var(--blue-fg); font-weight: 600; }

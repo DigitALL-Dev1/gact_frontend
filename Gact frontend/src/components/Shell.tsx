@@ -455,7 +455,7 @@ function useBriefs() {
   return {
     project: `Project brief for ${user.name}. GACT 2.0 is at G5 Build, 44 per cent complete against a plan of 40. Cost is USD 640 of a USD 1,480 budget. ${waiting.length} decisions are waiting, the oldest for 3 hours. H'FORCE is at risk at G4. Packet P-0220 has failed twice on a pipeline timeout.`,
     task: `Task brief. You have ${tasks.filter((t) => t.column !== 'Done').length} open tasks on the GACT 2.0 board. ${waiting[0] ? `First, ${waiting[0].title}, ${waiting[0].due.toLowerCase()}.` : 'No decisions are waiting.'} Then set the hourly rates, due 17 Dec.`,
-    screen: screen ? `This is ${screen.code}, ${screen.title}. It shows ${screen.summary}. It serves ${screen.refs.join(', ')}.` : 'This screen has no description.',
+    screen: screen ? `This is ${screen.code}, ${screen.title}. It shows ${screen.summary}.${screen.refs.length ? ` It serves ${screen.refs.join(', ')}.` : ''}` : 'This screen has no description.',
   }
 }
 
@@ -557,7 +557,7 @@ function LearnCard({ onClose, onPlay }: { onClose: () => void; onPlay: (t: strin
   const [notes, setNotes] = useState('')
   if (!screen) return null
   const lesson = `${screen.title} shows ${screen.summary}. Start with the key figures on the right, then the panel that needs your action. The primary action is the green button under the title; AI suggestions are violet and change nothing until you confirm.`
-  const more = `This screen serves ${screen.refs.join(', ')}. Every action you take here is written to the hash-chained audit trail on S58, and any figure with a marker can be right-clicked for Why.`
+  const more = `${screen.refs.length ? `This screen serves ${screen.refs.join(', ')}. ` : ''}Every action you take here is written to the hash-chained audit trail on S58, and any figure with a marker can be right-clicked for Why.`
   const answers = ['A person confirms first', 'It changes the record at once', 'Only agents can see it']
   return (
     <div className="assist-card learn" role="dialog" aria-label="Learn">
@@ -686,7 +686,7 @@ function ModuleGuard({ screen, children }: { screen: Screen | undefined; childre
 const TABS = [
   { to: '/', label: 'Home' },
   { to: '/gcom/inbox', label: 'Inbox' },
-  { to: '/programmes', label: 'Projects' },
+  { to: '/apps', label: 'Apps' },
   { to: '/gcom/ping', label: 'Ping' },
 ]
 
@@ -785,7 +785,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         {screen && (
           <footer className="screen-footer">
-            <span>{screen.code} {screen.title} | Serves {screen.refs.join(', ')} | {SHELL_REFS} | GX1X shell V3</span>
+            <span>{screen.code} {screen.title}{screen.refs.length > 0 && ` | Serves ${screen.refs.join(', ')}`} | {SHELL_REFS} | GX1X shell V3</span>
             <span>Synthetic data | GACT 2.0 Alpha</span>
           </footer>
         )}
@@ -799,7 +799,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
       {display.bottomTabs && (
         <nav className="bottom-tabs" aria-label="Tabs">
-          {TABS.map((t) => <NavLink key={t.to} to={t.to === '/gcom/inbox' && modules && !modules.includes('GCOM') ? '/inbox' : t.to} end={t.to === '/'} className="tab"><span className="tab-dot" />{t.label}</NavLink>)}
+          {TABS.map((t) => <NavLink key={t.to} to={t.to === '/gcom/inbox' && modules && !modules.includes('GCOM') ? '/inbox' : t.to === '/apps' && modules && !modules.includes('Prove and define') ? '/programmes' : t.to} end={t.to === '/'} className="tab"><span className="tab-dot" />{t.label}</NavLink>)}
           <button className={`tab ${drawer ? 'active' : ''}`} onClick={() => setDrawer(true)}><span className="tab-dot" />More</button>
         </nav>
       )}

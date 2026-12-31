@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Badge, Page, Panel } from '../components/ui'
 import { ApiError } from '../api/gactAuth'
-import { createIntake, latestDraft, submitIntake, updateIntake, type Intake as SavedIntake, type IntakeFields, type IntakeVoiceField } from '../api/gactIntake'
+import { createIntake, getIntake, latestDraft, submitIntake, updateIntake, type Intake as SavedIntake, type IntakeFields, type IntakeVoiceField } from '../api/gactIntake'
 import { objectives } from '../data/mock25'
 import { useStore } from '../state/store'
-import { forgetUnsaved, useUnsaved } from '../state/unsaved'
+import { askBeforeLeaving, forgetUnsaved, useUnsaved } from '../state/unsaved'
 import '../styles/intake.css'
 
 interface Form { problem: string; user: string; owner: string; objective: string; tier: string; cap: string }
@@ -167,6 +167,9 @@ function VoiceField({ id, label, value, onChange, placeholder, multiline, error,
 export default function Intake() {
   const { user, log, toast, track, signedIn } = useStore()
   const navigate = useNavigate()
+  // ?new=1 starts empty; ?draft=… opens that draft.
+  const [search, setSearch] = useSearchParams()
+  const fresh = search.has('new'), asked = search.get('draft')
   const [form, setForm] = useState<Form>(() => {
     try { return { problem: '', user: '', owner: user.name, objective: '', tier: '', cap: '40', ...JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') } }
     catch { return { problem: '', user: '', owner: user.name, objective: '', tier: '', cap: '40' } }
@@ -179,11 +182,18 @@ export default function Intake() {
   const [voiceFields, setVoiceFields] = useState<IntakeVoiceField[]>([])
   const [busy, setBusy] = useState(false)
 
-  // Signed in: pick up the newest draft saved on the server, from any device.
+  // Signed in: open the asked draft, otherwise pick up the newest one saved on the server, from any device.
   useEffect(() => {
-    if (!signedIn) return
+    if (!signedIn || (asked && asked === draftId)) return
+    // The same page was opened again from the menu: keep what is on it.
+    if (!fresh && !asked && (draftId || JSON.stringify(form) !== kept)) return
+    if (fresh) {
+      const empty: Form = { problem: '', user: '', owner: user.name, objective: '', tier: '', cap: '40' }
+      setDraftId(null); setForm(empty); setKept(JSON.stringify(empty)); setVoiceFields([]); setErrors({})
+      return
+    }
     let live = true
-    latestDraft()
+    ;(asked ? getIntake(asked).then((d) => (d.status === 'draft' ? d : null)) : latestDraft())
       .then((d) => {
         if (!live || !d) return
         setDraftId(d.id)
@@ -195,7 +205,7 @@ export default function Intake() {
       .catch((e) => { if (live) toast(`Could not load your saved draft. ${errorText(e)}`, 'red') })
     return () => { live = false }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn])
+  }, [signedIn, fresh, asked])
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({})
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setForm((f) => ({ ...f, [k]: v })); setErrors((e) => ({ ...e, [k]: undefined })) }
 
@@ -266,6 +276,7 @@ export default function Intake() {
       const saved = draftId ? await updateIntake(draftId, payload) : await createIntake(payload)
       setDraftId(saved.id)
       setKept(JSON.stringify(form))
+      setSearch({ draft: saved.id }, { replace: true })
       localStorage.removeItem(DRAFT_KEY)
       log('Saved intake draft', form.problem || 'Untitled problem')
       toast('Draft saved to your account.', 'blue')
@@ -295,6 +306,12 @@ export default function Intake() {
     >
       <div className="intake">
         <form className="intake-main" onSubmit={(e) => { e.preventDefault(); submit() }} noValidate>
+          {draftId && (
+            <p className="intake-draft" role="status">
+              You are changing a saved draft.
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => askBeforeLeaving(() => setSearch({ new: '1' }))}>Start a new application</button>
+            </p>
+          )}
           <Panel title="The problem" sub="Say it or type it" id="intake-problem">
             <VoiceField
               id="problem" label="What is the problem?" multiline maxLength={PROBLEM_MAX}

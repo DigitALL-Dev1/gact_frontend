@@ -20,6 +20,7 @@ from api.express_release import router as express_release_router
 from api.express_screens import router as express_screens_router
 from api.express_tests import router as express_tests_router
 from api.express_value import router as express_value_router
+from api.projects import router as projects_router
 
 from pathlib import Path
 
@@ -63,6 +64,7 @@ if DEVELOPMENT:
     app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(gact_auth_router, prefix="/api/gact/auth", tags=["GACT sign-in"])
 app.include_router(gact_intake_router, prefix="/api/gact/intakes", tags=["GACT intake"])
+app.include_router(projects_router, prefix="/api/gact/projects", tags=["Applications"])
 app.include_router(express_brd_router, prefix="/api/gact/brd", tags=["Express BRD"])
 app.include_router(express_screens_router, prefix="/api/gact/screens", tags=["Express screens"])
 app.include_router(express_prd_router, prefix="/api/gact/prd", tags=["Express PRD"])

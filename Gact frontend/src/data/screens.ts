@@ -49,6 +49,14 @@ export const SCREENS_RAW = [
   "summary": "items waiting for the CEO and the evidence for one release"
  },
  {
+  "code": "S61",
+  "title": "Applications",
+  "path": "/apps",
+  "group": "Prove and define",
+  "refs": [],
+  "summary": "every application you started, how far it is, and a way to open it again"
+ },
+ {
   "code": "S05",
   "title": "Intake, G0",
   "path": "/prove/intake",
@@ -693,7 +701,7 @@ export const EXPRESS_PATH: (MenuItem & { label: string; path: string })[] = [
   { code: 'S43', label: 'Value check', path: '/operate' },
 ]
 export const EXPRESS_MENU: { group: string; items: MenuItem[] }[] = [
-  { group: 'Home', items: [{ code: 'S03' }, { code: 'S04', label: 'Approvals' }] },
+  { group: 'Home', items: [{ code: 'S03' }, { code: 'S61' }, { code: 'S04', label: 'Approvals' }] },
   { group: 'Express path', items: EXPRESS_PATH },
   { group: 'Communicate', items: [{ code: 'S49' }, { code: 'S50' }] },
   { group: 'Settings', items: [{ code: 'S59' }] },

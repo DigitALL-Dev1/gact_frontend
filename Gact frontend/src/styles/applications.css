@@ -1,0 +1,16 @@
+/* S61 Applications */
+.apps { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: var(--gap); }
+.apps > .app-card { margin: 0; }
+.apps-find { max-width: 420px; margin-bottom: 14px; }
+.app-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.app-text { min-width: 0; overflow-wrap: anywhere; }
+.app-text h2 { margin: 0 0 4px; font-size: 18px; }
+.app-text p { margin: 0 0 4px; }
+.app-top .btn { flex-shrink: 0; }
+.app-steps { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.app-steps span, .app-steps button { display: inline-block; padding: 5px 12px; border: 0; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600; background: var(--grey-bg); color: var(--grey-fg); }
+.app-steps button span { margin-right: 4px; padding: 0; background: none; color: inherit; }
+.app-steps button { cursor: pointer; }
+.app-steps .done button { background: var(--green-bg); color: var(--green-fg); }
+.app-steps .started button { background: var(--blue-bg); color: var(--blue-fg); }
+.app-steps button:hover { text-decoration: underline; }

@@ -5,6 +5,7 @@ import { Shell } from './components/Shell'
 import { useStore } from './state/store'
 const Portfolio = lazy(() => import('./pages/Portfolio'))
 const Inbox = lazy(() => import('./pages/Inbox'))
+const Applications = lazy(() => import('./pages/Applications'))
 const Intake = lazy(() => import('./pages/Intake'))
 const BusinessCase = lazy(() => import('./pages/BusinessCase'))
 const Studio = lazy(() => import('./pages/Studio'))
@@ -113,6 +114,7 @@ function ShellRoutes() {
       <Routes>
         <Route path="/" element={<Portfolio />} />
         <Route path="/inbox" element={<Inbox />} />
+        <Route path="/apps" element={<Applications />} />
         <Route path="/prove" element={<BusinessCase />} />
         <Route path="/prove/intake" element={<Intake />} />
         <Route path="/define" element={<Studio />} />

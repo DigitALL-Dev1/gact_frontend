@@ -370,6 +370,8 @@ body.picking main * { cursor: crosshair !important; }
 .google-box { min-height: 44px; display: flex; justify-content: center; }
 
 /* Express journey bar */
+.project-picker label { font-weight: 600; }
+.project-picker a { white-space: nowrap; }
 .project-picker { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .project-picker select { flex: 0 1 560px; min-width: 0; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; }
 .journey { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }

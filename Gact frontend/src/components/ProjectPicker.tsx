@@ -1,6 +1,6 @@
 // Chooses the project the Express pages work on. People see their own projects; the CEO sees everyone's.
 import { useEffect, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { listExpressIntakes, type ExpressIntake } from '../api/expressBrd'
 import { chooseProject, pickCurrent } from '../api/project'
 import { useStore } from '../state/store'
@@ -26,12 +26,13 @@ export function ProjectPicker() {
   const current = pickCurrent(projects)
   if (projects.length < 2 || !current) return null
   return (
-    <label className="project-picker">
-      <span>Project</span>
+    <div className="project-picker">
+      <label htmlFor="project-picker">Application</label>
       {/* Reloading gives every part of the page the new project. */}
-      <select value={current.id} onChange={(e) => { const id = e.target.value; askBeforeLeaving(() => { chooseProject(id); window.location.reload() }) }}>
+      <select id="project-picker" value={current.id} onChange={(e) => { const id = e.target.value; askBeforeLeaving(() => { chooseProject(id); window.location.reload() }) }}>
         {projects.map((p) => <option key={p.id} value={p.id}>{label(p)}</option>)}
       </select>
-    </label>
+      <Link to="/apps">See all</Link>
+    </div>
   )
 }

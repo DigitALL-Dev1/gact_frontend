@@ -3,6 +3,7 @@
 // under that account and the "Prove and define" module.
 import { ApiError, apiRequest, loadSession } from './gactAuth'
 import { chooseProject } from './project'
+import { listApplications } from './projects'
 
 export type IntakeTier = 'T1' | 'T2' | 'T3'
 export type IntakeVoiceField = 'problem' | 'named_user' | 'business_owner'
@@ -63,9 +64,10 @@ export const submitIntake = (id: string) => authed<Intake>(`/${encodeURIComponen
 
 export const deleteIntake = (id: string) => authed<void>(`/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
-/** The newest draft of the signed-in account, or null when there is none. */
+/** The newest draft that nothing was made from yet, or null. One with a BRD is an application of its own: a new problem must not replace it. */
 export async function latestDraft(): Promise<Intake | null> {
-  // The CEO's list has everyone's projects; only continue your own draft.
-  const items = (await listIntakes('draft')).items.filter((i) => !i.owner)
-  return items[0] ?? null
+  // The CEO's list has everyone's; only continue your own draft.
+  const { items } = await listApplications()
+  const draft = items.find((a) => a.status === 'draft' && !a.owner && Object.values(a.steps).every((s) => s === 'none'))
+  return draft ? getIntake(draft.id) : null
 }

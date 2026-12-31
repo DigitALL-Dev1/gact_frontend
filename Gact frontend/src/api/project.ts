@@ -6,8 +6,11 @@ const KEY = 'gact.project'
 /** Remembers the project for this browser. */
 export function chooseProject(id: string) { localStorage.setItem(KEY, id) }
 
+/** The project chosen in this browser, if any. */
+export const chosenProject = () => localStorage.getItem(KEY)
+
 export function pickCurrent(projects: ExpressIntake[]): ExpressIntake | null {
-  const chosen = localStorage.getItem(KEY)
+  const chosen = chosenProject()
   return projects.find((p) => p.id === chosen) ?? projects[0] ?? null
 }
 
