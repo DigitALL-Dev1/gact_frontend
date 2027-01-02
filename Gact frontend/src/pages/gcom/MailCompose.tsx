@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Sparkle } from '../../components/ui'
 import { aiWrite, deleteDraft, MAX_FILE, removeFile, saveDraft, sendMail, uploadFile, type Contact, type MailFile } from '../../api/gcomMail'
-import { errorText, FileChip, IconButton } from './mailParts'
+import { errorText, FileChip, IconButton, newKey } from './mailParts'
 
 export interface ComposeStart { key: string; to: string[]; cc: string[]; subject: string; body: string; files: MailFile[]; reply_to: string; thread_id: string; saved?: boolean }
-// Not crypto.randomUUID: browsers offer it only on https and localhost.
-const newKey = () => '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16))
 export const newMail = (over: Partial<ComposeStart> = {}): ComposeStart => ({ key: newKey(), to: [], cc: [], subject: '', body: '', files: [], reply_to: '', thread_id: '', ...over })
 
 const ADDRESS = /^[^@\s<>",;:]+@[^@\s<>",;:]+\.[^@\s<>",;:]+$/

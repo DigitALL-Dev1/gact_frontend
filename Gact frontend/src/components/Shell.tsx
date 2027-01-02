@@ -1,5 +1,6 @@
 import { mayApprove, useWaitingApprovals } from '../api/approvals'
 import { useUnreadMail } from '../api/gcomMail'
+import { useUnreadPings } from '../api/gcomPing'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useStore, type Density, type Theme } from '../state/store'
@@ -62,6 +63,7 @@ function useCurrentScreen(): Screen | undefined {
 function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: () => void }) {
   const { track, can, modules, account } = useStore()
   const unread = useUnreadMail(!!account && !!modules?.includes('GCOM'))
+  const pings = useUnreadPings(!!account && !!modules?.includes('GCOM'))
   const current = useCurrentScreen()
   const { pathname, search } = useLocation()
   const waiting = useWaitingApprovals(!!account && mayApprove(modules))
@@ -105,7 +107,7 @@ function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: 
               title={expanded ? undefined : group}
               onClick={() => (expanded ? setOpen({ ...open, [group]: !isOpen(group) }) : undefined)}
             >
-              <span className="mg-icon"><Icon name={group} />{unread > 0 && !(expanded && isOpen(group)) && items.some((x) => x.screen.code === 'S49') && <span className="mg-dot" title={`${unread} unread`} />}
+              <span className="mg-icon"><Icon name={group} />{unread + pings > 0 && !(expanded && isOpen(group)) && items.some((x) => x.screen.code === 'S49') && <span className="mg-dot" title={`${unread + pings} unread`} />}
                 {can('approve') && waiting > 0 && !(expanded && isOpen(group)) && items.some((x) => x.screen.code === 'S04') && <span className="mg-dot" title={`${waiting} waiting for you`} />}</span>
               {expanded && (
                 <>
@@ -122,6 +124,7 @@ function MenuGroups({ expanded, onNavigate }: { expanded: boolean; onNavigate?: 
                     <span className="code">{x.screen.code}</span>
                     <span className="mi-label">{x.label}</span>
                     {x.screen.code === 'S49' && unread > 0 && <span className="nav-count" aria-label={`${unread} unread`}>{unread}</span>}
+                    {x.screen.code === 'S50' && pings > 0 && <span className="nav-count" aria-label={`${pings} unread`}>{pings}</span>}
                     {x.screen.code === 'S04' && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting`}>{waiting}</span>}
                   </Link>
                 ))}

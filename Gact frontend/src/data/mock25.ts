@@ -234,30 +234,6 @@ export const boardMeasures = [
   { measure: 'Systems with value report', target: '100 per cent', actual: '1 of 4' },
 ]
 
-export interface PingMessage { id: string; who: string; when: string; text: string; kind?: 'voice' | 'system' | 'instruction'; ack?: string[]; mine?: boolean }
-export const pingRooms = [
-  { id: 'gact', name: 'GACT 2.0', group: 'Projects', unread: 5, members: 6, guests: 1, trace: 'AO3' },
-  { id: 'hforce', name: "H'FORCE", group: 'Projects', unread: 2, members: 5, guests: 0, trace: 'AO5' },
-  { id: 'ples', name: 'Ples SMS', group: 'Projects', unread: 0, members: 4, guests: 0, trace: 'None' },
-  { id: 'builders', name: 'DigitALL builders', group: 'Teams', unread: 1, members: 8, guests: 0, trace: '' },
-  { id: 'lae', name: 'Field Ops Lae', group: 'Teams', unread: 0, members: 12, guests: 0, trace: '' },
-  { id: 'dm-jj', name: 'Janet James', group: 'Direct', unread: 0, members: 2, guests: 0, trace: '' },
-  { id: 'dm-zi', name: 'Zain Israr', group: 'Direct', unread: 2, members: 2, guests: 0, trace: '' },
-  { id: 'dm-xa', name: 'XASSIO, guest', group: 'Direct', unread: 0, members: 2, guests: 1, trace: '' },
-]
-
-export const pingMessages: Record<string, PingMessage[]> = {
-  gact: [
-    { id: 'p1', who: 'Janet James', when: '09:12', text: 'VPS2 runners are up. Gitea mirror synced 4 minutes ago.' },
-    { id: 'p2', who: 'GSignal', when: '09:15', text: 'GSignal: Gate G4 Foundation passed for GACT 2.0', kind: 'system' },
-    { id: 'p3', who: 'Zain Israr', when: '09:20', text: 'Inbox screen done. Starting the Ping rooms and the message-to-task action next.', kind: 'voice' },
-    { id: 'p4', who: 'Bernard George', when: '09:31', text: 'Please freeze the Ping scope today and confirm by 12:00.', kind: 'instruction', ack: ['Bernard George', 'Janet James'], mine: true },
-  ],
-  hforce: [
-    { id: 'h1', who: 'Saymaa Felix', when: '08:40', text: 'Leave flow test passed 11 of 12.' },
-    { id: 'h2', who: 'Zain Israr', when: '08:55', text: 'Payslip link fix in progress.' },
-  ],
-}
 
 export interface GdocItem { id: string; item: string; type: 'Document' | 'Artifact'; version: string; standard: string; status: string; tone: Tone; owner: string; reviewDue?: boolean }
 export const gdocItems: GdocItem[] = [

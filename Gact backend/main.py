@@ -10,6 +10,7 @@ from api.gact_db import init_gact_db, keep_ready
 from api.gact_intake import router as gact_intake_router
 from api import gcom_outside
 from api.gcom_mail import init_mail, router as gcom_mail_router, watch_outside
+from api.gcom_ping import init_ping, router as gcom_ping_router
 from api.approvals import router as approvals_router
 from api.express_architecture import router as express_architecture_router
 from api.express_brd import router as express_brd_router
@@ -29,6 +30,7 @@ async def lifespan(_app: FastAPI):
     # GACT accounts: create indexes, and seed demo accounts when GACT_SEED_DEMO is on.
     await init_gact_db()
     await init_mail()
+    await init_ping()
     # Email from people outside GACT, only when the shared mailbox is set up.
     watcher = asyncio.create_task(watch_outside()) if gcom_outside.ready() else None
     ready = asyncio.create_task(keep_ready())
@@ -76,6 +78,7 @@ app.include_router(express_tests_router, prefix="/api/gact/tests", tags=["Expres
 app.include_router(express_release_router, prefix="/api/gact/release", tags=["Express release"])
 app.include_router(express_value_router, prefix="/api/gact/value", tags=["Express operate and value"])
 app.include_router(gcom_mail_router, prefix="/api/gact/mail", tags=["GCOM inbox"])
+app.include_router(gcom_ping_router, prefix="/api/gact/ping", tags=["GCOM ping"])
 
 @app.get("/")
 async def root():

@@ -560,7 +560,7 @@ export const SCREENS_RAW = [
    "BR-MSG-001 to 012",
    "FR-MSG-01 to 06"
   ],
-  "summary": "rooms, a project room with voice-note transcript and acknowledgement, and AI proposals"
+  "summary": "quick chat with one person, which only the two of you can read"
  },
  {
   "code": "S51",
